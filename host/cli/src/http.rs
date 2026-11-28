@@ -13,6 +13,8 @@ pub struct Tcp {
     pub host: String,
     pub port: u16,
     pub iface: Option<String>,
+    /// a GET's time limit, ms (0: a minute)
+    pub timeout_ms: u32,
 }
 
 impl Tcp {
@@ -22,7 +24,7 @@ impl Tcp {
             Some((h, p)) => (h, p.parse().map_err(|_| Error::Failed(format!("{target}: not HOST[:PORT]")))?),
             None => (target, 80),
         };
-        Ok(Tcp { host: host.into(), port, iface })
+        Ok(Tcp { host: host.into(), port, iface, timeout_ms: 0 })
     }
 
     fn connect(&self, timeout: Duration) -> std::io::Result<TcpStream> {
@@ -83,7 +85,8 @@ impl Tcp {
         if header("Transfer-Encoding").is_some_and(|t| t.eq_ignore_ascii_case("chunked")) {
             body = unchunk(&body);
         }
-        Ok((status, header("Location"), body.iter().map(|&b| b as char).collect()))
+        // as a browser reads it: UTF-8, so the byte order mark BL2's "empty" pages are stays one (bl2web's `text`)
+        Ok((status, header("Location"), String::from_utf8_lossy(&body).into_owned()))
     }
 
     /// `method` and the redirects after it (a POST's as a GET, as a browser does).
@@ -174,7 +177,9 @@ fn bound(iface: &str, addr: SocketAddr) -> std::io::Result<TcpStream> {
 
 impl Http for Tcp {
     async fn get(&self, path: &str) -> Result<Resp> {
-        self.request("GET", path, "", &[], Duration::from_secs(60))
+        let limit =
+            if self.timeout_ms > 0 { Duration::from_millis(self.timeout_ms as u64) } else { Duration::from_secs(60) };
+        self.request("GET", path, "", &[], limit)
     }
 
     async fn post_file(&self, path: &str, name: &str, data: &[u8], submit: &str) -> Result<Resp> {

@@ -159,12 +159,31 @@ pub struct Progress {
 /// The write [`upload`] started, followed on BL2's status page until it ends (`on` at each change): Ok once it
 /// finished (the Zeppelin Air's: or stopped answering after 100 %, its reset), an error if it says it failed or stops
 /// answering for long. Readable answers only.
-pub async fn burn<H: Http>(h: &H, lightning: bool, mut on: impl FnMut(&Progress)) -> Result<()> {
-    const POLL_MS: u32 = 2000;
-    let (mut lost, mut last, mut failed) = (0u32, None::<Progress>, false);
+pub async fn burn<H: Http>(h: &H, lightning: bool, on: impl FnMut(&Progress)) -> Result<()> {
+    follow(h, lightning, on, 2000).await
+}
+
+/// [`burn`], asking every `poll_ms`.
+async fn follow<H: Http>(h: &H, lightning: bool, mut on: impl FnMut(&Progress), poll_ms: u32) -> Result<()> {
+    /// polls without an answer after which a whole (or "failed": stale) Zeppelin Air write counts as its reset: 6 s
+    const RESET: u32 = 3;
+    /// polls without an answer after which it is lost: a minute
+    const LOST: u32 = 30;
+    /// polls a Zeppelin Air's "failed" must last to count: 2 minutes (a write takes about one, and until it ends the
+    /// page shows the previous update's status)
+    const FAILED: u32 = 60;
+    /// polls a write may take: 30 minutes
+    const LONGEST: u32 = 900;
+    let (mut lost, mut last, mut failed, mut polls) = (0u32, None::<Progress>, 0u32, 0u32);
     let page = if lightning { "/1000/firmware_status.asp" } else { "/1000/firmware_update/bl_flash_burn_status.asp" };
     loop {
-        crate::sleep(POLL_MS).await;
+        crate::sleep(poll_ms).await;
+        polls += 1;
+        if polls > LONGEST {
+            return Err(Error::Failed(
+                "the updater didn't end the write within 30 minutes: look at the speaker before anything else".into(),
+            ));
+        }
         let body = match h.get(page).await.map(|r| r.body) {
             Ok(Some(b)) => {
                 lost = 0;
@@ -174,10 +193,10 @@ pub async fn burn<H: Http>(h: &H, lightning: bool, mut on: impl FnMut(&Progress)
             Err(_) => {
                 lost += 1;
                 let whole = last.as_ref().is_some_and(|p| p.percent == Some(100));
-                if !lightning && lost * POLL_MS >= 6000 && (whole || failed) {
+                if !lightning && lost >= RESET && (whole || failed > 0) {
                     return Ok(()); // it reset the module: the new image starts
                 }
-                if lost * POLL_MS >= 60_000 {
+                if lost >= LOST {
                     return Err(Error::Failed(
                         "the updater stopped answering during the write: give the speaker a few minutes (it starts \
                          what was written), then look at it"
@@ -224,7 +243,14 @@ pub async fn burn<H: Http>(h: &H, lightning: bool, mut on: impl FnMut(&Progress)
             if t.contains("finished successfully") && now.percent == Some(100) {
                 return Ok(());
             }
-            failed = t.contains("process failed");
+            // a "failed" that stays: the write's own (a stale one ends in BL2's reset, or gives way to the new status)
+            failed = if t.contains("process failed") { failed + 1 } else { 0 };
+            if failed >= FAILED {
+                return Err(Error::Failed(format!(
+                    "the updater says the write failed: {}",
+                    t.chars().take(200).collect::<String>()
+                )));
+            }
         }
     }
 }
@@ -327,6 +353,18 @@ mod tests {
         };
         let e = block(upload(&other_hw, true, b"fw", "zd1l.fw")).unwrap_err().to_string();
         assert!(e.contains("other hardware"), "{e}");
+        // the real updater's "empty" apply page is a byte order mark
+        let bom = Fake {
+            pages: vec![
+                ("/1000/firmware_status.asp", 200, "/1000/firmware_status.asp", Some("<Status/>")),
+                ("/1000/firmware_prepare.asp", 200, "/1000/firmware_prepare.asp", Some("")),
+                ("/goform/formPostHandler", 200, "/1000/firmware_apply.asp", Some("\u{feff}")),
+                ("/1000/firmware_expert.asp", 200, "/1000/firmware_expert.asp", Some("")),
+                ("/goform/formExpertDownloadConfirmationHandler", 200, "/1000/firmware_status.asp", Some("")),
+            ],
+            asked: RefCell::default(),
+        };
+        assert!(block(upload(&bom, true, b"fw", "zd1l.fw")).unwrap());
         // blind: every request in order, nothing checked
         let blind = Fake { pages: vec![("/", 0, "", None)], asked: RefCell::default() };
         assert!(!block(upload(&blind, true, b"fw", "zd1l.fw")).unwrap());
@@ -390,5 +428,18 @@ mod tests {
         };
         let e = block(upload(&refused, false, b"bcd", "os.bcd")).unwrap_err().to_string();
         assert!(e.contains("CRC check"), "{e}");
+        // a write that failed: BL2 goes on answering with it, and the wait ends
+        let failed = Fake {
+            pages: vec![(
+                "/1000/firmware_update/bl_flash_burn_status.asp",
+                200,
+                "/1000/firmware_update/bl_flash_burn_status.asp",
+                Some("Firmware upload status: 40% completed. The upload process failed."),
+            )],
+            asked: RefCell::default(),
+        };
+        let e = block(follow(&failed, false, |_| {}, 1)).unwrap_err().to_string();
+        assert!(e.contains("write failed"), "{e}");
+        assert_eq!(failed.asked.borrow().len(), 60);
     }
 }
