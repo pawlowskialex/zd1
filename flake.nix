@@ -56,6 +56,8 @@
       };
       moduleImage = [
         "os-image"
+        # packs os-image's .bcd: from the same one, or its boot image isn't the release's (`zd1.boot=`)
+        "zd1l-fw"
         "module-os-parts"
         "boot"
         "busybox"
