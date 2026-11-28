@@ -99,7 +99,8 @@ source; the page fetches them from the same site when it installs, and lists ear
 **Updates**: connect (USB or the network), and the page offers the latest release: the system goes into the slot that
 doesn't run, and the speaker goes back to the other one if the new one doesn't start. Over the network someone holds
 ON/OFF 5 s on the speaker to allow it, and the main board takes the firmware the system brings; over USB the page
-also brings the boot image and the main board's firmware.
+also brings the boot image and the main board's firmware. `zd1 upgrade` does the same from a terminal: it says what
+is behind and its plan, and runs it with `--yes`.
 
 **Back to stock**: in the bootloader view, **Roll back to B&W's software** (it takes B&W's images as files, the
 ones in `blobs/` here). The speaker comes up as from the factory. The Lightning model: B&W's

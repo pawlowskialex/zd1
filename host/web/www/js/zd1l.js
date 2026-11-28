@@ -4,9 +4,9 @@
 // (no CORS headers): the file goes blind, and the page waits for our software to answer at the address. Where they
 // can (zd1-app), the page says what answers there before anything is sent, sees a refusal, and follows the write; and
 // it can look for the updater on this computer's networks.
-import { newIdentity, Speaker } from "../pkg/zd1_web.js";
+import { Speaker } from "../pkg/zd1_web.js";
 import { bl2Burn, bl2Look, bl2Upload } from "./bl2.js";
-import { connectNet, events, job } from "./connection.js";
+import { connectNet, events, identity, job } from "./connection.js";
 import { host } from "./host.js";
 import { fetchImage, releases } from "./software.js";
 import { $, ask, notice } from "./ui.js";
@@ -14,12 +14,7 @@ import { $, ask, notice } from "./ui.js";
 /// Our software at `addr`: its network link answers the session's handshake.
 export async function ours(addr) {
   try {
-    let me = localStorage.getItem("zd1.identity");
-    if (!me) {
-      me = newIdentity();
-      localStorage.setItem("zd1.identity", me);
-    }
-    (await Speaker.connectNet(addr, me, undefined, events)).free();
+    (await Speaker.connectNet(addr, identity(), undefined, events)).free();
     return true;
   } catch {
     return false;

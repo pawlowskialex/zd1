@@ -24,7 +24,7 @@ use zd1_host::net::{Identity, NetLink};
 use zd1_host::spec::net as net_spec;
 use zd1_host::spec::{self, Ty};
 use zd1_host::usb::{Bus, Iface, NusbBus, NusbDev, UsbError};
-use zd1_host::{Error, Events, Mcu, dfu, flash, install, msg, settings, speaker, update};
+use zd1_host::{Error, Events, Mcu, dfu, flash, install, msg, on, plan, settings, speaker, update, upgrade};
 
 mod bl2;
 mod net;
@@ -151,19 +151,6 @@ fn set(o: &Object, k: &str, v: impl Into<JsValue>) {
     let _ = Reflect::set(o, &k.into(), &v.into());
 }
 
-/// How a system went into a slot: { outcome: "running" | "fellBack", slot, now } (`now`: the slot the module runs).
-fn outcome(o: &update::Outcome) -> Object {
-    let (outcome, slot, now) = match *o {
-        update::Outcome::FellBack { slot, now } => ("fellBack", slot, now),
-        update::Outcome::Running(s) | update::Outcome::Installed(s) => ("running", s, s),
-    };
-    let r = Object::new();
-    set(&r, "outcome", outcome);
-    set(&r, "slot", slot.to_string());
-    set(&r, "now", now.to_string());
-    r
-}
-
 /// A message as a JavaScript object: its fields, and `msg` its name. Enums as their values (the page has the names:
 /// `spec()`).
 fn to_js(m: &Msg) -> JsValue {
@@ -261,63 +248,6 @@ pub fn spec() -> JsValue {
     o.into()
 }
 
-/// The update plan (host/core's `plan`) from the page's facts: { model: "zd1" | "zd1l", link: "usb" | "net", module:
-/// "os" | "rescue" | "bl2" | "stock", boot, system, mcu (behind), rescueIsRelease, ethernet, allow, updater, staged,
-/// has: { system, signed, bcd, mcu, fw } }, with routes done by hand or without (`byHand`) -> { steps: [{ route, boot,
-/// system, mcu }], secs, left: { boot, system, mcu } } (route: `plan::Route::name`).
-#[wasm_bindgen(js_name = planUpdate)]
-pub fn plan_update(facts: JsValue, by_hand: bool) -> Result<JsValue, JsValue> {
-    use zd1_host::plan::{self, Facts, Has, Link, Model, Module};
-    let get = |o: &JsValue, k: &str| Reflect::get(o, &k.into()).unwrap_or(JsValue::UNDEFINED);
-    let flag = |o: &JsValue, k: &str| get(o, k).is_truthy();
-    let word = |k: &str| get(&facts, k).as_string().unwrap_or_default();
-    let has = get(&facts, "has");
-    let f = Facts {
-        model: if word("model") == "zd1l" { Model::Zd1l } else { Model::Zd1 },
-        link: if word("link") == "net" { Link::Net } else { Link::Usb },
-        module: match word("module").as_str() {
-            "rescue" => Module::Rescue,
-            "bl2" => Module::Bl2,
-            "stock" => Module::Stock,
-            _ => Module::Os,
-        },
-        boot: flag(&facts, "boot"),
-        system: flag(&facts, "system"),
-        mcu: flag(&facts, "mcu"),
-        rescue_is_release: flag(&facts, "rescueIsRelease"),
-        ethernet: flag(&facts, "ethernet"),
-        allow: flag(&facts, "allow"),
-        updater: flag(&facts, "updater"),
-        staged: flag(&facts, "staged"),
-        has: Has {
-            system: flag(&has, "system"),
-            signed: flag(&has, "signed"),
-            bcd: flag(&has, "bcd"),
-            mcu: flag(&has, "mcu"),
-            fw: flag(&has, "fw"),
-        },
-    };
-    let p = plan::plan(&f, by_hand);
-    let steps = Array::new();
-    for s in &p.steps {
-        let o = Object::new();
-        set(&o, "route", s.route.name());
-        set(&o, "boot", s.boot);
-        set(&o, "system", s.system);
-        set(&o, "mcu", s.mcu);
-        steps.push(&o);
-    }
-    let left = Object::new();
-    set(&left, "boot", p.left_boot);
-    set(&left, "system", p.left_system);
-    set(&left, "mcu", p.left_mcu);
-    let o = Object::new();
-    set(&o, "steps", steps);
-    set(&o, "secs", p.secs);
-    set(&o, "left", left);
-    Ok(o.into())
-}
-
 /// Which BL2 web updater answers at `addr` (host/core's `bl2web::look`), each request within `timeoutMs` (0: none):
 /// { kind: "zd1l", model, module, mcu } (the Lightning model's, what it has installed), { kind: "zd1" } (the Zeppelin
 /// Air's), { kind: "other" }, { kind: "blind" } (answers this page can't read); an error when nothing answers.
@@ -378,7 +308,7 @@ pub async fn bl2_burn(
 /// What a file is (host/core's `image::identify`): { kind: "mcu", version, built, start, end } (Intel HEX or the app
 /// region's .bin), { kind: "backup", version, when } (an MCU backup: installs as MCU firmware), { kind: "system",
 /// version, stamp, size } (a gzip'd cpio of a slot's root), { kind: "signed", version, built, stamp, size } (one signed
-/// for the network update), { kind: "fw", ours, boot, version, built, size } (a B&W .fw: the Lightning model's first
+/// for the network update), { kind: "fw", model, ours, boot, version, built, size } (a B&W .fw: the Lightning model's first
 /// install through its BL2) or { kind: "bcd", build, ours, version } (the module's boot image: ours or the stock one;
 /// version: ours's identity, `zd1.boot=`).
 #[wasm_bindgen(js_name = imageInfo)]
@@ -398,8 +328,9 @@ pub fn image_info(name: &str, data: &[u8]) -> Result<JsValue, JsValue> {
             set(&o, "stamp", stamp);
             set(&o, "size", data.len() as f64);
         }
-        Kind::Fw { bcd_ours, boot, mcu } => {
+        Kind::Fw { model, bcd_ours, boot, mcu } => {
             set(&o, "kind", "fw");
+            set(&o, "model", image::model_key(model));
             set(&o, "ours", bcd_ours && mcu.is_some());
             set(&o, "boot", boot);
             if let Some(i) = mcu {
@@ -470,20 +401,7 @@ pub fn gate_sentence(info: JsValue) -> Result<String, JsValue> {
 }
 
 /// The speaker over one of its links: WebUSB, or the network (our module OS, docs/protocol/net.md).
-enum Conn {
-    Usb(Mcu<NusbDev>),
-    Net(Mcu<NetLink<WebSock>>),
-}
-
-/// `$body` with `$m` the speaker's `Mcu`, whichever its link.
-macro_rules! on {
-    ($c:expr, $m:ident => $body:expr) => {
-        match $c {
-            Conn::Usb($m) => $body,
-            Conn::Net($m) => $body,
-        }
-    };
-}
+type Conn = upgrade::Conn<NusbDev, WebSock>;
 
 /// Where a network connection goes, to open it again (after an update the speaker restarts).
 #[derive(Clone)]
@@ -797,102 +715,97 @@ impl Speaker {
         Ok(o.into())
     }
 
-    /// A slot installed (`updateSystem` without `start`) started once: { outcome, slot, now } ([`outcome`]). USB only.
-    #[wasm_bindgen(js_name = startSlot)]
-    pub async fn start_slot(&self, slot: String) -> Result<JsValue, JsValue> {
-        let slot: spec::Slot = slot.parse().map_err(|_| js_err(Error::Failed(format!("no slot {slot:?}"))))?;
-        let mut m = self.usb().await?;
-        let r = update::start_once(&mut m, slot).await;
-        self.put(Conn::Usb(m));
-        Ok(outcome(&r.map_err(js_err)?).into())
-    }
-
-    /// A person at the speaker allows the MCU firmware the module's system carries (`Allow`: ON/OFF held 5 s within
-    /// 30 s, events.prompt "allow"): the MCU takes it once, until 60 s after the module's next ready (a ZD1L's way to
-    /// a new MCU firmware: its bootloader has no USB; docs/mcu/bootloader-hbl.md). USB only (over the network
-    /// `SystemUpdate` asks it itself).
-    pub async fn allow(&self) -> Result<(), JsValue> {
-        let mut m = self.usb().await?;
-        self.ev.prompt(
-            zd1_host::Confirm::Allow,
-            "allow the main board's firmware from the module: hold ON/OFF on the speaker for 5 s within 30 s, while \
-             its LED flashes amber",
-        );
-        let r = if m.supports("Hold") {
-            m.call(&msg::Hold { action: spec::HoldFor::App }).await.map(drop)
-        } else {
-            m.call(&msg::Allow).await.map(drop)
+    /// What brings this speaker to the first release of `index` (the text of `images/index.json`), from what it says
+    /// (host/core's `upgrade::outlook`): `info` its InfoReply, `state` its State record (undefined: the module isn't
+    /// up as our OS), `noDfu`: it refused `Dfu` before. Null while the module starts or with no release; else
+    /// { behind, module: "os" | "rescue" | "bl2" | "stock", steps: [{ route, says, boot, system, mcu }], secs,
+    /// left: { boot, system, mcu, how: "done" | "usb" | "by-hand" | "nothing", what, says } }: the cheapest plan without
+    /// routes done by hand (each step's route by `plan::Route`'s name, and in a sentence), its time, and what it
+    /// leaves behind with how that could still get there.
+    pub fn plan(&self, info: JsValue, state: JsValue, no_dfu: bool, index: &str) -> Result<JsValue, JsValue> {
+        let releases = upgrade::releases(index).map_err(js_err)?;
+        let seen = upgrade::Seen {
+            info: typed_from_js(&info)?,
+            state: if state.is_object() { Some(typed_from_js(&state)?) } else { None },
+            net: self.net.borrow().is_some(),
+            allow: self.supports("Allow") || self.supports("Hold"),
+            hold: self.supports("Hold"),
+            bl2_updater: self.supports("Bl2Updater"),
+            no_dfu,
         };
-        self.put(Conn::Usb(m));
-        r.map_err(js_err)
-    }
-
-    /// The module into BL2's web updater on its Ethernet (`Hold` BL2_WEB, or a Lightning model's `Bl2Updater` from before it):
-    /// a person at the speaker holds ON/OFF 5 s (events.prompt "updater"); then BL2 takes the release's `.fw` (a ZD1L:
-    /// the speaker leaves USB and the network) or `os-V.bcd` (a ZD1: our firmware stays on USB) (js/bl2.js). Over the
-    /// network this connection ends; over USB on a ZD1 it stays (`stays`: the page says which model).
-    #[wasm_bindgen(js_name = bl2Updater)]
-    pub async fn bl2_updater(&self, stays: bool) -> Result<(), JsValue> {
-        let mut c = self.take().await?;
-        self.ev.prompt(
-            zd1_host::Confirm::Updater,
-            "start the speaker's updater: hold ON/OFF on it for 5 s within 30 s, while its LED flashes amber",
-        );
-        // `Hold` on either model; before it the Lightning model's `Bl2Updater`
-        let hold = msg::Hold { action: spec::HoldFor::Bl2Web };
-        let r = on!(&mut c, m => if m.supports("Hold") { m.call(&hold).await.map(drop) } else { m.call(&msg::Bl2Updater).await.map(drop) });
-        match r {
-            Ok(_) => {
-                if stays && matches!(c, Conn::Usb(_)) {
-                    self.put(c);
-                } else {
-                    self.closed.set(true); // it leaves: nothing of this connection comes back
-                }
-                Ok(())
-            }
-            Err(e) => {
-                self.put(c);
-                Err(js_err(e))
-            }
+        let Some(o) = upgrade::outlook(&seen, &releases) else { return Ok(JsValue::NULL) };
+        let steps = Array::new();
+        for s in &o.plan.steps {
+            let e = Object::new();
+            set(&e, "route", s.route.name());
+            set(&e, "says", s.says());
+            set(&e, "boot", s.boot);
+            set(&e, "system", s.system);
+            set(&e, "mcu", s.mcu);
+            steps.push(&e);
         }
+        let r = Object::new();
+        set(&r, "behind", o.behind());
+        set(
+            &r,
+            "module",
+            match o.facts.module {
+                plan::Module::Os => "os",
+                plan::Module::Rescue => "rescue",
+                plan::Module::Bl2 => "bl2",
+                plan::Module::Stock => "stock",
+            },
+        );
+        set(&r, "steps", steps);
+        set(&r, "secs", o.plan.secs);
+        set(&r, "left", left_js(&o.left));
+        Ok(r.into())
     }
 
-    /// The module's boot image (our .bcd: stub, kernel, rescue) through the bootloader's relay, then our firmware
-    /// started again, which has the new boot image's rescue install itself into a slot (`install::boot_image`). This
-    /// connection ends: connect again afterwards. { os, outcome, slot, now } ([`outcome`]). USB only.
-    #[wasm_bindgen(js_name = updateBoot)]
-    pub async fn update_boot(&self, bcd: Vec<u8>) -> Result<JsValue, JsValue> {
-        let m = self.usb().await?; // it asks for DFU and leaves USB: this connection ends
-        self.closed.set(true);
-        let d = install::boot_image(&NusbBus, Some(m), &bcd, self.ev.clone()).await.map_err(js_err)?;
-        let o = outcome(&d.outcome);
-        set(&o, "os", d.info.mod_os);
+    /// Bring this speaker to the first release of `index` (host/core's `upgrade::run`): the cheapest plan's first
+    /// route, the speaker read again, planned again, until nothing is left that a route brings; a person at the
+    /// speaker for the holds it asks (events.prompt "allow", "updater"), the main board's backup to events.backup.
+    /// `fetch(file)`: a release's file (a promise of its bytes; checked here against the index's SHA-256). `noDfu`:
+    /// it refused `Dfu` before. `identity`: this browser's key (`newIdentity`), to tell our software from B&W's
+    /// updater at an address whose answers can't be read. `httpMode`: fetch's mode to BL2's web updater ("no-cors"
+    /// unless given: read in zd1-app, blind in a browser).
+    /// { done: [what went on], says, stopped (why it ended early: nobody held ON/OFF), left (as `plan`'s), noDfu }.
+    /// Afterwards `ended` says whether this connection is still the speaker's (else connect again).
+    pub async fn upgrade(
+        &self,
+        index: String,
+        fetch: js_sys::Function,
+        no_dfu: bool,
+        identity: Option<String>,
+        http_mode: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        let releases = upgrade::releases(&index).map_err(js_err)?;
+        let host = PageHost {
+            sp: self,
+            fetch,
+            me: identity.as_deref().and_then(Identity::from_text),
+            mode: http_mode.unwrap_or_else(|| "no-cors".into()),
+        };
+        let c = self.take().await?;
+        let (r, c) = upgrade::run(&host, c, &releases, no_dfu, self.ev.clone()).await;
+        match c {
+            Some(c) => self.put(c),
+            None => self.closed.set(true), // it left under a route: nothing of this connection comes back
+        }
+        let r = r.map_err(js_err)?;
+        let o = Object::new();
+        set(&o, "done", r.done.iter().map(|d| JsValue::from(d.as_str())).collect::<Array>());
+        set(&o, "says", r.says());
+        set(&o, "stopped", r.stopped.as_deref().map_or(JsValue::NULL, JsValue::from));
+        set(&o, "left", left_js(&r.left));
+        set(&o, "noDfu", r.no_dfu);
         Ok(o.into())
     }
 
-    /// The boot image's system into a slot, asked for (`install::system_from_rescue`, a rescue with no system in a
-    /// slot): the rescue started once installs itself into the slot that isn't the good one, which then starts once.
-    /// { outcome, slot, now } ([`outcome`]). USB only.
-    #[wasm_bindgen(js_name = installFromRescue)]
-    pub async fn install_from_rescue(&self) -> Result<JsValue, JsValue> {
-        let mut m = self.usb().await?;
-        let r = install::system_from_rescue(&mut m).await;
-        self.put(Conn::Usb(m));
-        Ok(outcome(&r.map_err(js_err)?).into())
-    }
-
-    /// The module's boot image (our .bcd) through BL2's XModem, for a module in BL2 with no image to start (a boot
-    /// image update that stopped: `install::boot_image_in_bl2`); then its system from the rescue, as after the relay.
-    /// The connection stays. { os, outcome, slot, now } ([`outcome`]). USB only.
-    #[wasm_bindgen(js_name = updateBootInBl2)]
-    pub async fn update_boot_in_bl2(&self, bcd: Vec<u8>) -> Result<JsValue, JsValue> {
-        let mut m = self.usb().await?;
-        let r = install::boot_image_in_bl2(&mut m, &bcd).await;
-        self.put(Conn::Usb(m));
-        let d = r.map_err(js_err)?;
-        let o = outcome(&d.outcome);
-        set(&o, "os", d.info.mod_os);
-        Ok(o.into())
+    /// This connection has ended (the speaker left under an operation, or `close`): connect again.
+    #[wasm_bindgen(getter)]
+    pub fn ended(&self) -> bool {
+        self.closed.get()
     }
 
     /// Our MCU firmware onto the speaker: into DFU (the page needs the bootloader granted: wantsDevice), a backup
@@ -907,22 +820,76 @@ impl Speaker {
     }
 }
 
-#[wasm_bindgen]
-impl Speaker {
-    /// The whole install from here (`Bootloader.install`, which gets into the bootloader by itself): for a speaker
-    /// whose install stopped with the module on the stock software. This connection ends: connect again afterwards.
-    /// USB only.
-    pub async fn install(
-        &self,
-        bcd: Option<Vec<u8>>,
-        mcu_name: String,
-        mcu: Vec<u8>,
-        system: Option<Vec<u8>>,
-    ) -> Result<JsValue, JsValue> {
-        let m = self.usb().await?;
-        self.closed.set(true);
-        drop(m); // the install opens it again, to ask for the bootloader
-        install_js(bcd, &mcu_name, &mcu, system.as_deref(), &self.ev, &self.js).await
+/// What a plan leaves, for the page: { boot, system, mcu, how, what, says } (`what`: the parts, as a sentence starts).
+fn left_js(l: &plan::Left) -> Object {
+    let o = Object::new();
+    set(&o, "boot", l.boot);
+    set(&o, "system", l.system);
+    set(&o, "mcu", l.mcu);
+    set(
+        &o,
+        "how",
+        match l.how {
+            plan::How::Done => "done",
+            plan::How::Usb => "usb",
+            plan::How::ByHand => "by-hand",
+            plan::How::Nothing => "nothing",
+        },
+    );
+    set(&o, "what", l.what());
+    set(&o, "says", l.says());
+    o
+}
+
+/// What the page brings to host/core's `upgrade::run`: WebUSB, its network session again, its fetch to BL2's web
+/// updater, the release's files, events.backup.
+struct PageHost<'a> {
+    sp: &'a Speaker,
+    fetch: js_sys::Function,
+    me: Option<Identity>,
+    mode: String,
+}
+
+impl upgrade::Host for PageHost<'_> {
+    type Bus = NusbBus;
+    type Sock = WebSock;
+    type Http = bl2::JsHttp;
+
+    fn bus(&self) -> &NusbBus {
+        &NusbBus
+    }
+
+    async fn net(&self, addr: Option<&str>, ev: Rc<dyn Events>) -> zd1_host::Result<Mcu<NetLink<WebSock>>> {
+        let to = self.sp.net.borrow().clone();
+        match (addr, to) {
+            (None, Some(to)) => to.open(ev).await,
+            (None, None) => Err(Error::Failed("no network address".into())),
+            // whether our software answers there: the session's handshake, no pairing
+            (Some(a), to) => {
+                let me = to.map(|t| t.me).or_else(|| self.me.clone());
+                let me = me.ok_or_else(|| Error::Failed("no key for a network session".into()))?;
+                let link = NetLink::connect(WebSock::open(a).await?, &me, None, CLIENT).await?;
+                Mcu::new(link, ev, false).await
+            }
+        }
+    }
+
+    fn http(&self, addr: &str, timeout_ms: u32) -> bl2::JsHttp {
+        bl2::JsHttp { addr: addr.into(), mode: self.mode.clone(), timeout_ms }
+    }
+
+    async fn image(&self, img: &upgrade::Image) -> zd1_host::Result<Vec<u8>> {
+        let why = |e: JsValue| {
+            let m = Reflect::get(&e, &"message".into()).ok().and_then(|m| m.as_string()).or_else(|| e.as_string());
+            Error::Failed(format!("{}: {}", img.file, m.unwrap_or_else(|| "not fetched".into())))
+        };
+        let p = self.fetch.call1(&JsValue::NULL, &img.file.as_str().into()).map_err(why)?;
+        let data = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&p)).await.map_err(why)?;
+        Ok(Uint8Array::new(&data).to_vec())
+    }
+
+    async fn keep(&self, b: &Backup) -> zd1_host::Result<()> {
+        keep(&self.sp.js, b).await
     }
 }
 

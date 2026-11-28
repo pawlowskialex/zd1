@@ -40,20 +40,28 @@ images offered under `images/` instead (`index.json` names them). The three view
 - **Running**: what people reach for first. The top bar links to its panels. On top, under the speaker's drawing and
   name: Playing (the sources, volume, bass, the amp's sentence). A banner when a release is newer than what runs,
   naming what it updates (the main board's firmware, the module's system, its boot image, each with where it
-  stands), with its notes and one **Update** that runs the cheapest plan to it (host/core's `plan`, `planUpdate`; the
-  module not judged while it starts). The plan is a shortest path over the speaker's state: which parts are behind (the
-  boot image by the State record's `boot` against the `.bcd`'s `zd1.boot=`, the system, the main board), the model and
-  the link, what the main board's firmware can do (`Allow`, `Bl2Updater`), Ethernet, an MCU app staged on the module
-  (a system before 0.5.1 keeps it; a rescue before 0.5.1 serves it to B&W's bootloader instead of starting BL2). The
-  routes, each with its precondition, the parts it brings, its time and the holds or unplugging it asks: the system over
-  USB; the system then the hold then its slot's start, at whose ready the main board takes the app it carries from the
-  module (a Lightning model; a ZD1 through its preloader); the hold and a module restart for that; the signed system
-  over the network, whose hold allows the main board the same; the rescue into a slot; DFU (a backup first); the relay;
-  `install` (the relay and DFU in one visit); BL2's XModem; BL2's web updater from our firmware on the module's
-  Ethernet (`Hold` BL2_WEB): a Lightning model's takes `zd1l-V.fw` (both chips), a Zeppelin Air's `os-V.bcd` (the module
-  alone); the key-hold, by hand. A route that brings the system as the
-  boot image's rescue doesn't copy it again into a slot that holds those bytes. The page runs the plan without routes
-  done by hand and says what it leaves and why (over USB; by hand, with the plan that has them). The same banner picks
+  stands), with its notes and one **Update** that brings the speaker to it: host/core's `upgrade` (`Speaker.plan`
+  for the banner, `Speaker.upgrade` for the run; `zd1 upgrade` is the same code from a terminal). What the speaker
+  says (`upgrade::see`: its Info, the State record, the requests its firmware has) and the releases' index make the
+  plan's facts (`upgrade::facts`): which parts are behind (the boot image by the State record's `boot` against the
+  `.bcd`'s `zd1.boot=`, a Lightning model's or an A7's against the one in its own `.fw` (`upgrade::fw_for`: a release's `fw` by model, `fw.zd1l`, `fw.a7`, or one alone as the Lightning model's); the system; the main board), the model and
+  the link, what the main board's firmware can do (`Hold`; `Allow`, `Bl2Updater` before it), Ethernet, an MCU app
+  staged on the module (a system before 0.5.1 keeps it; a rescue before 0.5.1 serves it to B&W's bootloader instead
+  of starting BL2); the module not judged while it starts. The plan (`host/core/src/plan.rs`) is a shortest path over
+  that state. The routes are one table (`plan::ROUTES`: name, time, holds, the sentence a person reads), each with
+  its precondition and the parts it brings: the system over USB; the system then the hold then its slot's start, at
+  whose ready the main board takes the app it carries from the module (a Lightning model; a ZD1 through its
+  preloader); the hold and a module restart for that; the signed system over the network, whose hold allows the main
+  board the same; the rescue into a slot; DFU (a backup first); the relay (BL2's XModem inside it when the relay
+  stops with the module in BL2); `install` (the relay and DFU in one visit); BL2's web updater from our firmware on
+  the module's Ethernet (`Hold` BL2WEB): a Lightning model's takes `zd1l-V.fw` (both chips), a Zeppelin Air's
+  `os-V.bcd` (the module alone, and only over the network: over USB the relay brings the same with no hold and every
+  step read); the key-hold, by hand. A route that brings the system as the boot image's rescue doesn't copy it again
+  into a slot that holds those bytes. The run is a closed loop (`upgrade::run`): the first route of the plan, the
+  speaker read again, planned again, until nothing is left that a route brings; a route that ran and is planned
+  again didn't bring what the plan counted on, and the run ends there saying so; a hold nobody gave ends it with
+  what was done; a main board too old to say its model that refuses DFU is planned again the module's way. Routes
+  done by hand are never run: the run says what it leaves and how (over USB; by hand). The same banner picks
   up an install that stopped: the module on its rescue, in BL2 with no image, or on B&W's software. Then
   Network (the Wi-Fi and Ethernet as sentences from the State record with the plain reason when it failed, the name,
   the known networks in their order with Prefer and Forget, Add a network from a scan or by hand, the radio's limits,
@@ -332,11 +340,11 @@ cases (a wrong key, none in range, two networks). Next, in order:
   `push_state`, records by number on the configuration channel), `zd1-init/src/system.rs` (`wifi`, `address()` for
   both interfaces), `zd1-init/src/supervisor.rs` (`SETTLE`, `restart_at`); the MCU `mcu/src/dm870.c` (`dm870_record`,
   the State cache, `write_v_once`'s echo), `hostif.c`; the host `host/core/src/settings.rs` (`state`, `record`,
-  `list_of`, `scan`, `networks`, `join` (`wifi.add`), `export` / `import`, `shown`), `speaker.rs` (the sentences, the play choices), `backup.rs`, `install.rs`; the
+  `list_of`, `scan`, `networks`, `join` (`wifi.add`), `export` / `import`, `shown`), `speaker.rs` (the sentences, the play choices), `backup.rs`, `install.rs`, `plan.rs` and `upgrade.rs` (a speaker brought to a release), `bl2web.rs`; the
   page `host/web/src/lib.rs` (`state()`, `list(record)`, `exportSettings`, `Bootloader.install` / `rollback`,
-  `Speaker.updateBoot` / `installFromRescue` / `updateBootInBl2`, `connectNet`, `spec()`), `www/app.js` (the wiring) and its ES modules in `www/js/` (no build step): `connection.js` (`events`,
+  `Speaker.plan` / `upgrade` (host/core's `upgrade`, with the page's `PageHost`: WebUSB, its network session, its fetch to BL2, the release's files, events.backup), `connectNet`, `spec()`), `www/app.js` (the wiring) and its ES modules in `www/js/` (no build step): `connection.js` (`events`,
   `connect`, `job`), `backups.js` (IndexedDB), `network.js` (`drawSettings`, `wifiStatus`), `receivers.js`,
-  `software.js` (`drawDfu`, `drawInstall`, `drawReleases`, `planFacts`, `drawUpdate`, `runPlan` and its `STEPS`), `console.js`
+  `software.js` (`drawDfu`, `drawInstall`, `drawReleases`, `drawUpdate`, `runPlan`: the plan and its run are host/core's), `console.js`
   (the console pane), `zd1l.js` + `bl2.js` (BL2's web updater: host/core's `bl2web` through the page's fetch, read in zd1-app, blind in a browser; the ZD1L's install by address), `speaker.js`, `hero.js` (the top: the drawing, the
   title, the status), `led.js`, `zd-speaker.js`, `diagnostics.js`, `ui.js`, `shared.js`, `design.js` (the catalogue);
   the local manifest

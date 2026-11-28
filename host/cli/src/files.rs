@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use zd1_host::backup::Backup;
 use zd1_host::image::{self, Kind};
+use zd1_host::upgrade::{Image, Release};
 use zd1_host::{Error, Events, Result};
 
 /// The repository (default images, units/): ZD1_REPO, else the directory above with flake.nix and host/.
@@ -58,8 +59,9 @@ pub fn image_json(path: &Path) -> Result<String> {
             j["built"] = built.into();
             j["stamp"] = stamp.into();
         }
-        Kind::Fw { bcd_ours, boot, mcu } => {
+        Kind::Fw { model, bcd_ours, boot, mcu } => {
             j["kind"] = "fw".into();
+            j["model"] = image::model_key(model).into();
             j["ours"] = (bcd_ours && mcu.is_some()).into();
             if !boot.is_empty() {
                 j["boot"] = boot.into();
@@ -91,6 +93,65 @@ pub fn image_json(path: &Path) -> Result<String> {
         }
     }
     Ok(j.to_string())
+}
+
+/// The release `zd1 upgrade` brings a speaker to, and where its files are: a directory with a release index
+/// (`index.json` and the files it names, as the page's `images/` has them: every release, the first the one), image
+/// files (one release: each by what it is), or nothing: this checkout's builds, those that exist (what `zd1 install`
+/// and `zeppelin web` take).
+pub fn release(paths: &[PathBuf]) -> Result<(PathBuf, Vec<Release>)> {
+    if let [dir] = paths
+        && dir.is_dir()
+    {
+        let index = read(&dir.join("index.json"))?;
+        return Ok((dir.clone(), zd1_host::upgrade::releases(&String::from_utf8_lossy(&index))?));
+    }
+    let own: Vec<PathBuf> = [
+        "emu/img/os/system.cpio.gz",
+        "emu/img/system.signed",
+        "emu/img/os/os.bcd",
+        "mcu/result/zd1.hex",
+        "emu/img/zd1l-fw/zd1l.fw",
+        "emu/img/a7-fw/a7.fw",
+    ]
+    .iter()
+    .map(|p| repo().join(p))
+    .filter(|p| p.exists())
+    .collect();
+    let mut rel = Release::default();
+    for path in if paths.is_empty() { &own } else { paths } {
+        let data = read(path)?;
+        let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        // absolute: the release's directory doesn't matter for it
+        let file = std::path::absolute(path).unwrap_or_else(|_| path.clone()).display().to_string();
+        let image = |version: String, boot: String| {
+            Some(Image { file: file.clone(), version, boot, sha256: zd1_host::hex(&zd1_host::sha256(&data)) })
+        };
+        match image::identify(&name, &data)? {
+            Kind::System { version, .. } => {
+                rel.version = version.clone();
+                rel.system = image(version, String::new());
+            }
+            Kind::Signed { version, .. } => rel.signed = image(version, String::new()),
+            Kind::Bcd { ours: true, boot, .. } => rel.bcd = image(boot, String::new()),
+            Kind::Fw { model, bcd_ours: true, boot, mcu: Some(i) } => {
+                rel.fw.extend(image(i.version, boot).map(|img| (image::model_key(model).to_string(), img)));
+            }
+            Kind::Mcu(m) => match m.ident() {
+                Some(i) => rel.mcu = image(i.version, String::new()),
+                None => {
+                    return Err(Error::Failed(format!("{}: not our MCU firmware (no identification)", path.display())));
+                }
+            },
+            _ => return Err(Error::Failed(format!("{}: not an image of a release of ours", path.display()))),
+        }
+    }
+    if rel == Release::default() {
+        return Err(Error::Failed(
+            "no release: a directory with index.json, image files, or this checkout's builds".into(),
+        ));
+    }
+    Ok((PathBuf::new(), vec![rel]))
 }
 
 /// An MCU backup into `to`: that file, or a directory (the backup's own name in it); never over an existing file,

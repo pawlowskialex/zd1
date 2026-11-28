@@ -20,8 +20,8 @@ use zd1_host::image::McuImage;
 use zd1_host::spec::{BootOp, HoldFor, Key, ModOp, Slot, SpecEnum};
 use zd1_host::usb::{Bus, EmuBus, NusbBus};
 use zd1_host::{
-    Confirm, Error, Events, Link, Mcu, Result, bl2web, console, flash, install, lab, msg, settings, speaker, update,
-    xmodem,
+    Confirm, Error, Events, Link, Mcu, Result, bl2web, console, flash, install, lab, msg, on, plan, settings, speaker,
+    update, upgrade, xmodem,
 };
 
 #[derive(Parser)]
@@ -287,6 +287,30 @@ enum Cmd {
         /// `--net`: sign the image with this key first (over the network a system must be signed: `zd1 sign`).
         #[arg(long)]
         key: Option<PathBuf>,
+    },
+    /// The speaker brought to a release, the cheapest way from where it is (host/core's `plan` and `upgrade`; the
+    /// page's Update): what is behind (the module's boot image, its system, the main board's firmware), then one
+    /// route at a time, the speaker read and the rest planned again after each. Over USB or `--net`; the holds of
+    /// ON/OFF a route asks need a person at the speaker. Without --yes: the plan only.
+    Upgrade {
+        /// A directory with a release index (index.json and its files, as the page's images/), or image files (each
+        /// by what it is) [default: this checkout's builds].
+        release: Vec<PathBuf>,
+        /// Where an MCU backup goes (units/<unit>; the one unit in units/ by default).
+        #[arg(long)]
+        unit: Option<PathBuf>,
+        /// Reach BL2's web updater through this network interface (`zd1 bl2web --iface`).
+        #[arg(long)]
+        iface: Option<String>,
+        /// Where BL2's web updater answers, HOST[:PORT] (default: the module's Ethernet address; BL2 asks DHCP for
+        /// itself, usually the same lease).
+        #[arg(long)]
+        addr: Option<String>,
+        /// `--net`: sign the release's system with this key (a release without a signed one: `zd1 sign`).
+        #[arg(long)]
+        key: Option<PathBuf>,
+        #[arg(long)]
+        yes: bool,
     },
     /// Our MCU firmware onto the speaker: into DFU, a backup into UNIT/mcu/dfu-backups/, flash, verify, start, check.
     Flash {
@@ -627,6 +651,24 @@ async fn run_net(addr: &str, cli: Cli) -> Result<i32> {
         Cmd::Update { .. } => {
             Err(Error::Failed("over the network: `zd1 --net HOST update [IMAGE] [--key KEY]` only".into()))
         }
+        Cmd::Upgrade { release, unit, iface, addr: bl2, key, yes } => {
+            let conn = upgrade::Conn::Net(net::connect(addr, ev.clone()).await?);
+            let host = CliHost {
+                bus: &NusbBus,
+                net: Some(addr.into()),
+                unit,
+                iface,
+                bl2,
+                ev: ev.clone(),
+                ..Default::default()
+            };
+            upgrade_cmd(host, conn, &release, key, yes).await
+        }
+        Cmd::Bl2Updater { file: Some(file), addr: at, iface } => {
+            let conn = upgrade::Conn::Net(net::connect(addr, ev.clone()).await?);
+            let host = CliHost { bus: &NusbBus, net: Some(addr.into()), iface, ev: ev.clone(), ..Default::default() };
+            bl2_updater_cmd(host, conn, &file, at).await
+        }
         Cmd::Dfu { .. } | Cmd::Flash { .. } | Cmd::Install { .. } | Cmd::Rollback { .. } => {
             Err(Error::Failed("the MCU's firmware and the boot image go over USB".into()))
         }
@@ -717,6 +759,26 @@ async fn run<B: Bus>(bus: &B, cli: Cli) -> Result<i32> {
             let dir = files::backup_dir(unit)?;
             install::rollback(bus, &bcd, &img, ev.clone(), async |b| files::save_backup(&dir, b, &*ev)).await?;
             return Ok(0);
+        }
+        Cmd::Upgrade { release, unit, iface, addr: bl2, key, yes } => {
+            let conn = upgrade::Conn::Usb(open(false).await?);
+            let host =
+                CliHost { bus, net: None, unit, iface, bl2, ev: ev.clone(), dir: PathBuf::new(), made: Vec::new() };
+            return upgrade_cmd(host, conn, &release, key, yes).await;
+        }
+        Cmd::Bl2Updater { file: Some(file), addr, iface } => {
+            let conn = upgrade::Conn::Usb(open(false).await?);
+            let host = CliHost {
+                bus,
+                net: None,
+                unit: None,
+                iface,
+                bl2: None,
+                ev: ev.clone(),
+                dir: PathBuf::new(),
+                made: Vec::new(),
+            };
+            return bl2_updater_cmd(host, conn, &file, addr).await;
         }
         Cmd::Update { image, no_start, baud, abort_after, uart, .. } => {
             let mut image = read(&image.unwrap_or_else(|| repo().join("emu/img/os/system.cpio.gz")))?;
@@ -855,57 +917,21 @@ async fn speaker_cmd<L: Link>(m: &mut Mcu<L>, cmd: Cmd, ev: &Rc<dyn Events>) -> 
             m.call(&msg::Unlock).await?;
             println!("unlocked");
         }
-        Cmd::Bl2Updater { file, addr, iface } => {
-            ev.prompt(
-                Confirm::Updater,
-                "hold ON/OFF on the speaker for 5 s within 30 s, while its LED flashes amber, then let go (the updater \
-                 starts once ON/OFF is up)",
+        Cmd::Bl2Updater { .. } => {
+            if !upgrade::hold(m, HoldFor::Bl2Web).await? {
+                return Err(Error::Mcu(zd1_host::spec::Err::Denied, "nobody held ON/OFF: nothing changed".into()));
+            }
+            println!(
+                "BL2's web updater comes up on the speaker's Ethernet in about a minute (a DHCP lease of its own): \
+                 `zd1 bl2web ADDR FILE --yes`, within 20 minutes of the hold on a Zeppelin Air (its main board starts \
+                 the module again then, written or not); with nothing written, a power cut goes back (a Lightning \
+                 model: ON/OFF held 3 s too)"
             );
-            // the module's Ethernet address now: BL2's own lease is usually the same (the speaker's MAC)
-            let at = match (&addr, &file) {
-                (Some(a), _) => Some(a.clone()),
-                (None, Some(_)) => {
-                    let st = settings::state(m).await?;
-                    if !st.eth_link || st.eth_ip.is_empty() {
-                        return Err(Error::Failed("the module has no address on its Ethernet: --addr".into()));
-                    }
-                    Some(st.eth_ip)
-                }
-                (None, None) => None,
-            };
-            if m.supports("Hold") {
-                m.call(&msg::Hold { action: HoldFor::Bl2Web }).await?;
-            } else {
-                m.call(&msg::Bl2Updater).await?;
-            }
-            match (file, at) {
-                (Some(file), Some(at)) => {
-                    let h = http::Tcp::new(&at, iface.clone())?;
-                    let t0 = zd1_host::now_ms();
-                    loop {
-                        zd1_host::sleep(5000).await;
-                        if let Ok(b @ (bl2web::Bl2::Zd1 | bl2web::Bl2::Zd1l { .. })) = bl2web::look(&h).await {
-                            eprintln!("{at}: {b:?}");
-                            break;
-                        }
-                        if zd1_host::now_ms() - t0 > 240_000.0 {
-                            return Err(Error::Timeout(format!(
-                                "no updater at {at} within 4 minutes (another address? `zd1 bl2web ADDR FILE --yes`)"
-                            )));
-                        }
-                    }
-                    bl2web(&h, &file, true).await?;
-                }
-                _ => println!(
-                    "BL2's web updater comes up on the speaker's Ethernet in about a minute (a DHCP lease of its own): \
-                     `zd1 bl2web ADDR FILE --yes`; with nothing written, a power cut goes back (a Lightning model: \
-                     ON/OFF held 3 s too; a Zeppelin Air: by itself after 20 minutes)"
-                ),
-            }
         }
         Cmd::Allow => {
-            ev.prompt(Confirm::Allow, "hold ON/OFF on the speaker for 5 s within 30 s, while its LED flashes amber");
-            m.call(&msg::Allow).await?;
+            if !upgrade::hold(m, HoldFor::App).await? {
+                return Err(Error::Mcu(zd1_host::spec::Err::Denied, "nobody held ON/OFF: nothing changed".into()));
+            }
             println!(
                 "allowed: the MCU takes an app from the module once, until 60 s after the module's next ready (10 minutes at most)"
             );
@@ -1183,6 +1209,204 @@ async fn speaker_cmd<L: Link>(m: &mut Mcu<L>, cmd: Cmd, ev: &Rc<dyn Events>) -> 
         other => return Ok(Err(other)),
     }
     Ok(Ok(0))
+}
+
+/// What zd1 brings to host/core's `upgrade`: its USB bus, `--net`'s sessions, its HTTP to BL2's web updater, the
+/// release's files (in `dir`, or made here: `made`, a system signed with --key), the unit's backups.
+struct CliHost<'a, B: Bus> {
+    bus: &'a B,
+    net: Option<String>,
+    dir: PathBuf,
+    made: Vec<(String, Vec<u8>)>,
+    unit: Option<PathBuf>,
+    iface: Option<String>,
+    /// where BL2's web updater answers, when that isn't the module's Ethernet address (--addr)
+    bl2: Option<String>,
+    ev: Rc<dyn Events>,
+}
+
+impl Default for CliHost<'_, NusbBus> {
+    fn default() -> Self {
+        CliHost {
+            bus: &NusbBus,
+            net: None,
+            dir: PathBuf::new(),
+            made: Vec::new(),
+            unit: None,
+            iface: None,
+            bl2: None,
+            ev: Rc::new(zd1_host::Quiet),
+        }
+    }
+}
+
+impl<B: Bus> upgrade::Host for CliHost<'_, B> {
+    type Bus = B;
+    type Sock = net::TcpWs;
+    type Http = http::Tcp;
+
+    fn bus(&self) -> &B {
+        self.bus
+    }
+
+    async fn net(&self, addr: Option<&str>, ev: Rc<dyn Events>) -> Result<Mcu<zd1_host::net::NetLink<net::TcpWs>>> {
+        let addr = addr.or(self.net.as_deref()).ok_or_else(|| Error::Failed("no network address (--net)".into()))?;
+        net::connect(addr, ev).await
+    }
+
+    fn updater_at(&self, eth: &str) -> String {
+        self.bl2.clone().unwrap_or_else(|| eth.into())
+    }
+
+    fn http(&self, addr: &str, timeout_ms: u32) -> http::Tcp {
+        let (host, port) = match addr.rsplit_once(':').and_then(|(h, p)| Some((h, p.parse().ok()?))) {
+            Some((h, p)) => (h, p),
+            None => (addr, 80),
+        };
+        http::Tcp { host: host.into(), port, iface: self.iface.clone(), timeout_ms }
+    }
+
+    async fn image(&self, img: &upgrade::Image) -> Result<Vec<u8>> {
+        match self.made.iter().find(|(name, _)| *name == img.file) {
+            Some((_, data)) => Ok(data.clone()),
+            None => read(&self.dir.join(&img.file)),
+        }
+    }
+
+    async fn keep(&self, b: &zd1_host::backup::Backup) -> Result<()> {
+        files::save_backup(&files::backup_dir(self.unit.clone())?, b, &*self.ev)
+    }
+}
+
+/// `zd1 upgrade`: what the speaker runs against the release, the plan, and with `yes` its run.
+async fn upgrade_cmd<B: Bus>(
+    mut host: CliHost<'_, B>,
+    mut conn: upgrade::Conn<B::Dev, net::TcpWs>,
+    release: &[PathBuf],
+    key: Option<PathBuf>,
+    yes: bool,
+) -> Result<i32> {
+    let (dir, mut releases) = files::release(release)?;
+    host.dir = dir;
+    // over the network a system must be signed: with --key, this release's is signed here
+    if let (Some(key), Some(rel)) = (key, releases.first_mut())
+        && rel.signed.is_none()
+        && let Some(system) = rel.system.clone()
+    {
+        let signed = zd1_host::image::sign_system(&read(&host.dir.join(&system.file))?, &signing_key(&key)?)?;
+        rel.signed = Some(upgrade::Image { file: "(signed here)".into(), sha256: String::new(), ..system });
+        host.made.push(("(signed here)".into(), signed));
+    }
+    let rel = &releases[0];
+    let names = |i: &Option<upgrade::Image>| i.as_ref().map_or("none", |i| i.version.as_str()).to_string();
+    println!(
+        "release {}: system {}{}, main board {}, boot image {}{}",
+        rel.version,
+        names(&rel.system),
+        if rel.signed.is_some() { " (signed too)" } else { "" },
+        names(&rel.mcu),
+        names(&rel.bcd),
+        if rel.fw.is_empty() {
+            String::new()
+        } else {
+            format!(", B&W's updater's file for {}", rel.fw.keys().cloned().collect::<Vec<_>>().join(" and "))
+        }
+    );
+    // a module that starts is judged once it is up: two minutes for that (a run waits by itself)
+    let t0 = zd1_host::now_ms();
+    let (seen, o) = loop {
+        let seen = on!(&mut conn, m => upgrade::see(m, false).await)?;
+        let o = upgrade::outlook(&seen, &releases);
+        let slow = on!(&conn, m => m.slow()) as f64;
+        if o.is_some() || yes || zd1_host::now_ms() - t0 > 120_000.0 * slow {
+            break (seen, o);
+        }
+        host.ev.wait("the module starting", ((zd1_host::now_ms() - t0) / 1000.0) as u64);
+        on!(&conn, m => m.sleep(2000).await);
+    };
+    println!("the speaker: main board {}, module {} ({})", seen.info.fw, seen.info.mod_state, seen.info.mod_os);
+    let Some(o) = o else {
+        if !yes {
+            println!("the module isn't up ({}): the plan once it is", seen.info.mod_state);
+            return Ok(1);
+        }
+        return finish(upgrade::run(&host, conn, &releases, false, host.ev.clone()).await.0, &*host.ev);
+    };
+    let behind: Vec<&str> = [
+        (o.facts.boot, "the module's boot image"),
+        (o.facts.system, "the module's system"),
+        (o.facts.mcu, "the main board's firmware"),
+    ]
+    .iter()
+    .filter_map(|&(b, what)| b.then_some(what))
+    .collect();
+    if !o.behind() {
+        println!("up to date");
+        return Ok(0);
+    }
+    println!(
+        "behind: {}",
+        if behind.is_empty() {
+            "nothing, but the module isn't on a system of its own".into()
+        } else {
+            behind.join(", ")
+        }
+    );
+    println!("the plan (about {} min):", o.plan.secs.div_ceil(60));
+    // a run reads its plan out itself
+    for (k, s) in o.plan.steps.iter().enumerate().filter(|_| !yes) {
+        println!("  {}. [{}] {}", k + 1, s.route.name(), s.says());
+    }
+    if o.left.any() {
+        println!("left: {}", o.left.says());
+    }
+    if o.plan.steps.is_empty() {
+        return Ok(1);
+    }
+    if !yes {
+        println!("dry run: --yes to run it");
+        return Ok(0);
+    }
+    // a route that writes the main board keeps a backup first: where, before anything starts
+    if o.plan.steps.iter().any(|s| matches!(s.route, plan::Route::Dfu | plan::Route::Install)) {
+        files::backup_dir(host.unit.clone())?;
+    }
+    term::catch_ctrl_c();
+    finish(upgrade::run(&host, conn, &releases, false, host.ev.clone()).await.0, &*host.ev)
+}
+
+/// A run's report, said; 1 when it stopped early or left something behind.
+fn finish(r: Result<upgrade::Report>, ev: &dyn Events) -> Result<i32> {
+    let r = r?;
+    ev.step(&r.says());
+    Ok(if r.stopped.is_some() || r.left.any() { 1 } else { 0 })
+}
+
+/// `zd1 bl2-updater FILE`: BL2's web updater started from our firmware and given FILE, start to end (host/core's
+/// `upgrade::through_bl2`), at `addr` or the module's Ethernet address now.
+async fn bl2_updater_cmd<B: Bus>(
+    host: CliHost<'_, B>,
+    mut conn: upgrade::Conn<B::Dev, net::TcpWs>,
+    file: &std::path::Path,
+    addr: Option<String>,
+) -> Result<i32> {
+    let data = read(file)?;
+    let addr = match addr {
+        Some(a) => a,
+        None => {
+            let st = on!(&mut conn, m => settings::state(m).await)?;
+            if !st.eth_link || st.eth_ip.is_empty() {
+                return Err(Error::Failed("the module has no address on its Ethernet: --addr".into()));
+            }
+            st.eth_ip
+        }
+    };
+    let name = file.file_name().map_or("image".into(), |n| n.to_string_lossy().into_owned());
+    term::catch_ctrl_c();
+    match upgrade::through_bl2(&host, conn, &addr, &data, &name, None, host.ev.clone()).await.0? {
+        true => Ok(0),
+        false => Err(Error::Mcu(zd1_host::spec::Err::Denied, "nobody held ON/OFF: nothing changed".into())),
+    }
 }
 
 async fn open_mcu<B: Bus>(bus: &B, wait: f64, ev: Rc<dyn Events>, backlog: bool) -> Result<Mcu<B::Dev>> {
