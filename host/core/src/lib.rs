@@ -8,6 +8,9 @@
 //! - [`dfu`]: the B&W DFU bootloader (03EB:2FF8): read, erase, program, verify, start; the relay to the module.
 //! - [`flash`]: our MCU firmware onto the speaker: into DFU, a backup, flash, verify, start, check.
 //! - [`install`]: the speaker as a whole: our firmware on both boards from any state, and the way back to stock.
+//! - [`plan`], [`upgrade`]: a speaker brought to a release: the cheapest routes from what it says, run one at a time
+//!   and planned again after each.
+//! - [`bl2web`]: BL2's web updater, both models'.
 //! - [`image`]: the files: MCU images (Intel HEX, the app region's .bin, their identification), system images,
 //!   `.bcd`s, told apart by [`image::identify`].
 //! - [`backup`]: the MCU's backup before a flash, one tar with its manifest.
@@ -34,6 +37,7 @@ pub mod plan;
 pub mod settings;
 pub mod speaker;
 pub mod update;
+pub mod upgrade;
 pub mod usb;
 pub mod xmodem;
 

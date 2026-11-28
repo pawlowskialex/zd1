@@ -185,8 +185,9 @@ pub async fn system_signed<L: Link>(m: &mut Mcu<L>, update: &[u8]) -> Result<Slo
 }
 
 /// The whole update over the network: [`system_signed`], then a fresh session (`connect`: the front-end's) again and
-/// again while the speaker restarts on the new slot, until the trial's verdict (5 minutes at most). The verdict, and
-/// the session it came over.
+/// again while the speaker restarts on the new slot, until the trial's verdict (8 minutes at most: a main board that
+/// takes its firmware from the new system does so right at the slot's ready, and answers nothing until it is back,
+/// about a minute later, once four on the unit). The verdict, and the session it came over.
 pub async fn system_over_network<L: Link>(
     mut m: Mcu<L>,
     update: &[u8],
@@ -196,7 +197,7 @@ pub async fn system_over_network<L: Link>(
     let slot = system_signed(&mut m, update).await?;
     drop(m); // the speaker restarts: this session ends
     let t0 = crate::now_ms();
-    while crate::now_ms() - t0 < 300_000.0 {
+    while crate::now_ms() - t0 < 480_000.0 {
         crate::sleep(3000).await;
         e.wait(&format!("slot {slot} starting"), ((crate::now_ms() - t0) / 1000.0) as u64);
         let Ok(mut m) = connect().await else { continue };
@@ -204,7 +205,7 @@ pub async fn system_over_network<L: Link>(
             return Ok((said(&*e, o, t0), m));
         }
     }
-    Err(Error::Timeout(format!("slot {slot}: no verdict in 300 s")))
+    Err(Error::Timeout(format!("slot {slot}: no verdict in 8 minutes")))
 }
 
 /// The verdict on a slot started once, when there is one (None: it is still on trial, or not started yet): it got

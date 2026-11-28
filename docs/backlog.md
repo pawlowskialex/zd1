@@ -110,6 +110,13 @@ and what is known. What already works: `status.md`; checks that need a person at
 - **iPod dock** (USB host + iAP, `docs/mcu/stock-firmware.md`): not implemented.
 
 ## Updates and recovery
+- **`zd1 upgrade` and the page's Update on a unit** (`host/core/src/plan.rs`, `upgrade.rs`; emulator only so far,
+  `status.md`): a run over USB and one over the network on a ZD1; the routes' times, which are the docs'
+  measurements where there are some and guesses elsewhere (`plan::ROUTES`: BL2's web updater on a ZD1, the
+  Lightning model's updater, the main board following its system); the Lightning model's routes (`system-follow`,
+  `follow`, `updater`) on a real one (in the emulator they ran; on a tester's ZD1L the first two ran through the
+  page's code before the runner). In the emulator a main board never follows its system between two `-dirty` builds
+  (zd1-linkd leaves development builds alone), so those routes need two builds from commits there.
 - **1 Mbaud loses ~9 % of the update's frames** (871 of 9922 sent again; 460800: 7), a third of the line's speed
   (61 KB/s of ~95). Where the bytes go is unknown (the guess: the module's UART FIFO overruns while the NAND is
   written). Worth it only if updates must get faster: the driver's overrun bit, JTAG, or a larger frame window if the

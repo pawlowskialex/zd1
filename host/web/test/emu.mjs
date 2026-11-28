@@ -312,6 +312,26 @@ check(
 );
 const cc = await sp.consoleOpen(false);
 check(!cc.open && cc.lost === 0 && !(await sp.call("Info", {})).console_open, "the console closed, nothing lost");
+// the update (host/core's upgrade, as the page's banner calls it): the plan from what the speaker says and a
+// releases' index. Its run is net.mjs's (this bridge carries EP0 only: no bulk pipe for a system, and its one device
+// doesn't become the bootloader), and `zd1 upgrade`'s over USB
+const iu = await sp.call("Info", {});
+const su = await sp.state().catch(() => undefined);
+const rel = (system, mcu) =>
+  JSON.stringify({
+    releases: [{ version: "r", system: { file: "s", version: system }, mcu: { file: "m", version: mcu } }],
+  });
+const up0 = sp.plan(iu, su, false, rel(iu.mod_os.split(" ")[1], iu.fw));
+check(up0 && !up0.behind && !up0.steps.length && up0.left.how === "done", "the plan: on the release, nothing to do");
+const up1 = sp.plan(iu, su, false, rel("another", "another"));
+check(
+  up1?.behind &&
+    up1.steps.map((s) => s.route).join() === "dfu,system-usb" &&
+    up1.steps.every((s) => s.says) &&
+    up1.secs > 0,
+  `the plan: behind, ${up1?.steps.map((s) => s.route).join(" then ")} (${up1?.secs} s)`,
+);
+check(sp.plan(iu, su, false, '{"releases":[]}') === null, "the plan: no release, none");
 await sp.play("standby");
 check((await sp.call("Info", {})).state === S.SysState.STANDBY, "play standby");
 try {

@@ -1,12 +1,10 @@
 // The software: the bootloader's view (install, repair, roll back), the slots, the releases, installs from files.
-import { imageInfo, planUpdate, Speaker } from "../pkg/zd1_web.js";
+import { imageInfo } from "../pkg/zd1_web.js";
 import { backups, drawBackups, restoreBackup } from "./backups.js";
-import { bl2Burn, bl2Look, bl2Upload } from "./bl2.js";
-import { act, connect, connectNet, events, job, show } from "./connection.js";
+import { act, connect, connectNet, identity, job, show } from "./connection.js";
 import { app } from "./shared.js";
 import { modelOf, refresh } from "./speaker.js";
 import { $, ask, el, failed, names, notice } from "./ui.js";
-import { ours, writeFw } from "./zd1l.js";
 
 // ---- the bootloader: the installer ------------------------------------------------------------------------------
 
@@ -204,12 +202,17 @@ export function drawSoftware(b) {
 /// `mcu`, `system`, `bcd` as {file, version, size, sha256}; docs/web.md, Releases). The hosted page's come with it;
 /// `zeppelin web` serves this computer's build as one release. Nothing is downloaded until it is installed.
 export let releases = [];
+/// ... and its text, as host/core's `upgrade` reads it (`Speaker.plan`, `Speaker.upgrade`).
+let index = '{"releases":[]}';
 export async function loadReleases() {
   try {
     const r = await fetch("images/index.json", { cache: "no-store" });
-    if (r.ok) releases = (await r.json()).releases ?? [];
+    const text = r.ok ? await r.text() : "";
+    releases = text ? (JSON.parse(text).releases ?? []) : [];
+    index = text || '{"releases":[]}';
   } catch {
     releases = [];
+    index = '{"releases":[]}';
   }
   app.drawnFor = "";
   drawInstall();
@@ -287,428 +290,107 @@ function banner(title, text, label, f, notes) {
   $("update").hidden = false;
 }
 
-/// The release's first system that removes the MCU app it staged once the main board runs it: before it (or with
-/// the main board on another app) one is staged, which a rescue from before it serves B&W's bootloader instead of
-/// starting BL2 (docs/mcu/bootloader-hbl.md).
-const FIRST_UNSTAGING = "0.5.1";
-
-/// What the module runs, for the plan: our OS from a slot, its rescue, BL2 with no image, B&W's software; null while it
-/// starts (judged once it is up).
+/// What the module runs, for the releases' verdict: our OS from a slot, its rescue, BL2 with no image, B&W's software;
+/// null while it starts (judged once it is up).
 function moduleNow() {
   const ms = names(app.S.ModState)[app.info?.mod_state];
   if (ms === "ready") return app.info.mod_os?.split(" ")[2] === "rescue" ? "rescue" : "os";
   return ms === "bl2" || ms === "stock" ? ms : null;
 }
 
-/// The facts the update plan starts from (host/core's plan.rs, `planUpdate`): what is behind `rel`, the model and the
-/// link, what the main board's firmware can do, Ethernet, an MCU app staged on the module. Null while the module starts.
-function planFacts(rel) {
-  const module = moduleNow();
-  if (!module) return null;
-  const fw = app.info.fw,
-    os = app.info.mod_os?.split(" ")[1];
-  const ours = module === "os" || module === "rescue";
-  const sysAt = position(os, "system"),
-    firstAt = releases.findIndex((r) => r.version === FIRST_UNSTAGING);
-  return {
-    model: noDfu() ? "zd1l" : "zd1",
-    link: app.sp.link(),
-    module,
-    boot: ours ? bootBehind(rel) : true,
-    system: !!rel.system && (module !== "os" || position(os, "system") !== 0),
-    mcu: !!rel.mcu && position(fw, "mcu") !== 0,
-    rescueIsRelease: module === "rescue" && os === rel.system?.version,
-    ethernet: ours && !!app.state?.eth_link && !!app.state?.eth_ip,
-    allow: app.sp.supports("Allow"),
-    // BL2's web updater from our firmware: either model's Hold (BL2_WEB), before it a Lightning model's Bl2Updater
-    updater: app.sp.supports("Hold") || (noDfu() && app.sp.supports("Bl2Updater")),
-    staged: !(sysAt >= 0 && (firstAt < 0 || sysAt <= firstAt) && releases[sysAt].mcu?.version === fw),
-    has: { system: !!rel.system, signed: !!rel.signed, bcd: !!rel.bcd, mcu: !!rel.mcu, fw: !!rel.fw },
-  };
+/// This speaker refused DFU, on a firmware too old to say its model (`app.noDfu`: that firmware's version).
+const dfuRefused = () => !!app.noDfu && app.noDfu === app.info?.fw;
+
+/// The update to the latest release (host/core's `upgrade::outlook`, `Speaker.plan`): what is behind, the cheapest
+/// plan without routes done by hand (each step in a sentence), what it leaves and how that could still get there.
+/// Null while the module starts, or with no release.
+function planFor() {
+  try {
+    return app.sp.plan(app.info, app.state ?? undefined, dfuRefused(), index);
+  } catch {
+    return null; // a firmware of another host protocol: its replies aren't this page's
+  }
 }
 
-/// What each route of a plan does, for a person (the confirmation lists them in order).
-const ROUTES = {
-  "system-usb": () =>
-    "the module's system goes into the slot that doesn't run (the old one stays as the way back) and starts once",
-  "system-follow": () =>
-    "the module's system goes into the slot that doesn't run (the old one stays as the way back); someone at the " +
-    "speaker allows the main board the firmware it carries (ON/OFF held 5 s while its light flashes amber); the slot " +
-    "starts once, and the main board leaves USB for about a minute, its light blinking white, and comes back with it",
-  follow: () =>
-    "someone at the speaker allows the main board the firmware the module's system carries (ON/OFF held 5 s while its " +
-    "light flashes amber); the module restarts, and the main board leaves USB for about a minute and comes back with it",
-  "system-net": (st) =>
-    "someone at the speaker allows it (ON/OFF held 5 s while its light flashes amber); the module's system goes into " +
-    "the slot that doesn't run (the old one stays as the way back) and the speaker restarts on it" +
-    (st.mcu ? ", the main board taking its firmware from it" : "") +
-    "; this page connects again by itself",
-  rescue: () => "the release's system goes from the boot image into the slot that doesn't run, and starts once",
-  dfu: () =>
-    "the main board's firmware goes on over its bootloader (a backup of it first: a download, and a copy in this browser)",
-  relay: () =>
-    "the module's boot image (its start-up, and the release's system as its rescue) is rewritten through the " +
-    "bootloader, about 6 minutes (keep this tab in front: a browser slows a tab in the background); the release's " +
-    "system then goes from it into the slot that doesn't run",
-  install: () =>
-    "the module's boot image (its start-up, and the release's system as its rescue) and the main board's firmware (a " +
-    "backup of it first) go on from the bootloader, about 7 minutes (keep this tab in front); the release's system " +
-    "then goes from the boot image into the slot that doesn't run",
-  "bl2-xmodem": () =>
-    "the module's boot image goes on again over the speaker's own link, about 5 minutes (keep this tab in front); its " +
-    "system and settings stay",
-  updater: () =>
-    "someone at the speaker starts its updater (ON/OFF held 5 s while its light flashes amber, then let go); the " +
-    "speaker leaves this page, its module runs B&W's updater on the Ethernet cable, which takes the release's file for " +
-    "both chips, and it restarts with our software, the release's system going into the slot that doesn't run: about " +
-    "ten minutes, its power and cable in. Nothing written, a power cut takes it back to what it had",
-  "bl2-web": () =>
-    "someone at the speaker starts its module's updater (ON/OFF held 5 s while its light flashes amber); the module " +
-    "leaves the network and runs B&W's updater on the Ethernet cable, which takes the release's boot image (and with " +
-    "it the release's system), then starts again with our software: about 5 minutes, its cable in. With nothing " +
-    "written it comes back by itself after 20 minutes",
-};
-
-/// The parts a plan leaves (`left`), and why, with what a person could do (`hand`: the plan with routes done by hand).
-function leftText(facts, plan, hand) {
-  const parts = [
-    plan.left.boot && "the boot image",
-    plan.left.system && "the system",
-    plan.left.mcu && "the main board's firmware",
-  ].filter(Boolean);
-  if (!parts.length) return "";
-  const what = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0];
-  if (hand.steps.some((s) => s.route === "key-hold"))
-    return `${what[0].toUpperCase()}${what.slice(1)}: by hand. ${BOOT_BY_IP}`;
-  if (facts.link === "net")
-    return `${what[0].toUpperCase()}${what.slice(1)}: over USB (connect it with a cable, then Update).`;
-  return `${what[0].toUpperCase()}${what.slice(1)}: not from here with this release's files.`;
-}
-
-/// The update for `rel`: its plan (host/core's plan.rs, without routes done by hand), what it leaves and why. Null
-/// while the module starts.
-function planFor(rel) {
-  const facts = planFacts(rel);
-  if (!facts) return null;
-  const plan = planUpdate(facts, false),
-    hand = planUpdate(facts, true);
-  return { facts, plan, left: leftText(facts, plan, hand) };
-}
+/// What a plan leaves, for a person: the Lightning model's by-hand route is the welcome view's install here.
+const leftText = (left) =>
+  left.how === "done" ? "" : left.how === "by-hand" ? `${left.what}: by hand. ${BOOT_BY_IP}` : left.says;
 
 /// The banner on top for a speaker that isn't the release's: what is behind, the plan's one button, what it leaves.
 /// The module on its rescue, in BL2 with no boot image, or on B&W's software: an install or an update that stopped
 /// (the person away, the page closed), picked up from where it is.
 function drawUpdate(rel, where, notes) {
-  const p = planFor(rel);
-  if (!p) return false;
-  const { facts, plan, left } = p;
-  const behind = facts.boot || facts.system || facts.mcu || facts.module !== "os";
-  if (!behind) return false;
+  const p = planFor();
+  if (!p?.behind) return false;
   const title =
-    facts.module === "bl2"
+    p.module === "bl2"
       ? "The module's boot image is missing"
-      : facts.module === "stock" || facts.module === "rescue"
+      : p.module === "stock" || p.module === "rescue"
         ? "The install isn't finished"
         : `Release ${rel.version} is available`;
   const lead =
-    facts.module === "bl2"
+    p.module === "bl2"
       ? "The module stopped in its bootloader with no boot image to start: an update of it didn't finish."
-      : facts.module === "stock"
+      : p.module === "stock"
         ? "The module still runs B&W's software."
-        : facts.module === "rescue"
+        : p.module === "rescue"
           ? "The module runs its rescue: it has no system in a slot yet."
           : where;
-  const mins = Math.max(1, Math.round(plan.secs / 60));
-  const text = [lead, plan.steps.length ? `About ${mins} minute${mins > 1 ? "s" : ""}.` : "", left]
+  const mins = Math.max(1, Math.round(p.secs / 60));
+  const text = [lead, p.steps.length ? `About ${mins} minute${mins > 1 ? "s" : ""}.` : "", leftText(p.left)]
     .filter(Boolean)
     .join(" ");
   banner(
     title,
     text,
-    plan.steps.length ? (facts.module === "os" ? `Update to ${rel.version}` : `Finish: install ${rel.version}`) : null,
+    p.steps.length ? (p.module === "os" ? `Update to ${rel.version}` : `Finish: install ${rel.version}`) : null,
     () => runPlan(rel),
-    facts.module === "os" ? notes : null,
+    p.module === "os" ? notes : null,
   );
   return true;
 }
 
-/// Run the plan for `rel` (planned again now: the speaker may have moved on since it was drawn), each route with the
-/// flows the page has, the connection back after a route that ends it.
+/// Bring the speaker to `rel`, the latest release (host/core's `upgrade::run`, `Speaker.upgrade`: `zd1 upgrade` runs
+/// the same): the plan read out and confirmed, then its first route, the speaker read again and the rest planned
+/// again, until nothing is left that a route brings. The connection back after a run that ended it.
 async function runPlan(rel) {
-  const p = planFor(rel);
-  if (!p?.plan.steps.length) return notice(p?.left || "Nothing to do from here.", "warn");
-  const { facts, plan, left } = p;
-  const said = plan.steps.map((st) => ROUTES[st.route](st)).join("; then ");
+  const p = planFor();
+  if (!p?.steps.length)
+    return notice(
+      p ? leftText(p.left) || "Nothing to do from here." : "The module is starting: its update once it is up.",
+      "warn",
+    );
+  const said = p.steps.map((st) => st.says).join("; then ");
+  const left = leftText(p.left);
   if (
     !(await ask(
       `Update to ${rel.version}?`,
-      `${said[0].toUpperCase()}${said.slice(1)}. About ${Math.max(1, Math.round(plan.secs / 60))} minutes; sound stops ` +
-        `meanwhile.${left ? ` ${left}` : ""}`,
+      `${said[0].toUpperCase()}${said.slice(1)}. About ${Math.max(1, Math.round(p.secs / 60))} minutes; sound stops ` +
+        "meanwhile." +
+        // the bootloader's transfers run from this tab: a browser slows a tab in the background
+        (p.steps.some((st) => ["relay", "install"].includes(st.route)) ? " Keep this tab in front." : "") +
+        (left ? ` ${left}` : ""),
       "Update",
     ))
   )
     return;
-  // the Zeppelin Air's boot image through BL2: a firmware too old to say the model could be on a Lightning model's
-  if (
-    plan.steps.some((st) => st.route === "bl2-xmodem") &&
-    modelOf(app.info) !== "zd1" &&
-    !(await ask(
-      "A Zeppelin Air (30-pin dock)?",
-      "This writes the boot image of the Zeppelin Air with the 30-pin dock. The main board's firmware is too old to " +
-        `say which model this is. On a Zeppelin Air with Lightning don't: ${BOOT_BY_IP}`,
-      "It's the 30-pin one: write it",
-    ))
-  )
-    return;
-  const ctx = { addr: app.state?.eth_ip, link: facts.link, said: [], stop: null };
+  const sp = app.sp,
+    net = sp.link() === "net",
+    refused = dfuRefused();
   const r = await job(`Update to ${rel.version}`, false, async () => {
-    for (const [i, st] of plan.steps.entries()) {
-      events.phase(i + 1, plan.steps.length, ROUTE_PHASE[st.route]);
-      await STEPS[st.route](rel, st, ctx);
-      if (ctx.stop) break;
-    }
-    return `Done: ${ctx.said.join(", ")}.${ctx.stop ? ` ${ctx.stop}` : left ? ` ${left}` : ""}`;
+    const r = await sp.upgrade(index, (file) => fetchImage({ file }), refused, identity());
+    if (r.noDfu) app.noDfu = app.info?.fw ?? null; // it refused DFU: the releases drawn for the module's way
+    return r.stopped || r.left.how !== "by-hand" ? r.says : `Done: ${r.done.join(", ")}. ${leftText(r.left)}`;
   });
-  if (!app.sp) {
-    if (ctx.link === "net" && ctx.addr) await connectNet(ctx.addr);
-    else await connect(false);
-  } else refresh(true);
-  return r;
-}
-
-/// Each route's phase, as the job strip names it.
-const ROUTE_PHASE = {
-  "system-usb": "the module's system",
-  "system-follow": "the module's system, the main board's firmware from it",
-  follow: "the main board's firmware, from the module",
-  "system-net": "the module's system",
-  rescue: "the module's system",
-  dfu: "the main board's firmware",
-  relay: "the module's boot image",
-  install: "the module's boot image and the main board's firmware",
-  "bl2-xmodem": "the module's boot image",
-  updater: "the speaker's updater",
-  "bl2-web": "the module's boot image, through its updater",
-};
-
-/// A slot's verdict, an error if the module went back to another.
-function keptSlot(r) {
-  if (r?.outcome === "fellBack")
-    throw new Error(
-      `The system in slot ${r.slot.toUpperCase()} didn't come up: the module is back on slot ${r.now.toUpperCase()}.`,
-    );
-}
-
-/// A route that ended the connection (the bootloader, the updater): the speaker back for the next.
-async function back(after) {
-  await connect(false);
-  if (!app.sp) throw new Error(`The speaker didn't come back after ${after}: connect again, then update.`);
-}
-
-/// The hold that allows the main board an app from the module (`Allow`): false if nobody held ON/OFF (the main board
-/// keeps its firmware, and the plan stops after this route: what follows counts on it).
-async function allowed(ctx) {
-  try {
-    await app.sp.allow();
-    return true;
-  } catch (e) {
-    if (e?.code !== "DENIED") throw e;
-    ctx.stop = `The main board kept ${app.info?.fw ?? "its firmware"} (ON/OFF wasn't held): Update again for the rest.`;
-    return false;
-  }
-}
-
-/// The module up as our OS again (after the main board took its app: at that ready the system removes the copy it
-/// staged, which an old rescue would serve B&W's bootloader), 2 minutes at most.
-async function moduleUp() {
-  const t0 = Date.now();
-  while (Date.now() - t0 < 120_000) {
-    const i = await app.sp.call("Info", {});
-    if (names(app.S.ModState)[i.mod_state] === "ready") return new Promise((r) => setTimeout(r, 5000));
-    events.wait("the module starting", Math.round((Date.now() - t0) / 1000));
-    await new Promise((r) => setTimeout(r, 2000));
-  }
-  throw new Error("The module didn't come up within 2 minutes: Diagnostics says where it is.");
-}
-
-/// The routes (host/core's plan.rs `Route`), with the flows the page has.
-const STEPS = {
-  async "system-usb"(rel, _st, ctx) {
-    const r = await app.sp.updateSystem(await fetchImage(rel.system), true);
-    keptSlot(r);
-    ctx.said.push(`system ${rel.system.version} in slot ${r.slot.toUpperCase()}`);
-  },
-
-  /// The system over USB, the hold after it is written and before its slot starts (the main board takes the app at
-  /// that start's ready: mcu/src/mcufw.c, module/os/apps/zd1-linkd), then the main board back with it.
-  async "system-follow"(rel, _st, ctx) {
-    const w = await app.sp.updateSystem(await fetchImage(rel.system), false);
-    const ok = await allowed(ctx);
-    let r = null;
-    try {
-      r = await app.sp.startSlot(w.slot);
-    } catch (e) {
-      // allowed, the main board leaves USB at the slot's ready (the module asks it then), maybe before the verdict
-      // was read: it comes once the main board is back
-      if (!ok || !GONE.includes(e?.code)) throw e;
-      app.sp.close();
-      app.sp = null;
-    }
-    keptSlot(r);
-    if (ok) {
-      const i = await mcuFromModule(rel.mcu.version, !!r);
-      if (!r) {
-        // the good slot, which the main board keeps (its EEPROM) through its bootloader: the one tried if it got ready
-        const b = await app.sp.call("BootState", {});
-        const good = names(app.S.Slot)[b.good];
-        if (good !== w.slot)
-          throw new Error(
-            `The main board runs ${i.fw}, but the system in slot ${w.slot.toUpperCase()} didn't come up: the module ` +
-              `is back on slot ${good.toUpperCase()}.`,
-          );
-      }
-      ctx.said.push(`system ${rel.system.version} in slot ${w.slot.toUpperCase()}`, `main board ${i.fw}`);
-      await moduleUp();
-    } else ctx.said.push(`system ${rel.system.version} in slot ${(r?.slot ?? w.slot).toUpperCase()}`);
-  },
-
-  /// The hold, then a ready for the module to ask at (it asks at each one; the main board takes it only allowed).
-  async follow(rel, _st, ctx) {
-    if (!(await allowed(ctx))) return;
-    await app.sp.call("Module", { op: "RESTART", timeout_s: 0 });
-    const i = await mcuFromModule(rel.mcu.version);
-    ctx.said.push(`main board ${i.fw}`);
-    await moduleUp();
-  },
-
-  /// The signed system over the network: the speaker checks its signature and asks for the hold itself, which allows
-  /// the main board the firmware it brings too (docs/protocol/net.md).
-  async "system-net"(rel, _st, ctx) {
-    const r = await app.sp.updateSystem(await fetchImage(rel.signed), true);
-    if (r.outcome === "fellBack")
-      throw new Error(
-        `The system in slot ${r.slot.toUpperCase()} didn't come up: the speaker is back on slot ${r.now.toUpperCase()}.`,
-      );
-    ctx.said.push(`system ${rel.signed.version} in slot ${r.slot.toUpperCase()}`);
-  },
-
-  async rescue(rel, _st, ctx) {
-    const r = await app.sp.installFromRescue();
-    keptSlot(r);
-    ctx.said.push(`system ${rel.system.version} in slot ${r.slot.toUpperCase()}`);
-  },
-
-  async dfu(rel, _st, ctx) {
-    const r = await app.sp.flashMcu(rel.mcu.file, await fetchImage(rel.mcu));
+  if (app.sp !== sp) return r; // let go of meanwhile (Disconnect)
+  if (!sp.ended) refresh(true);
+  else {
     app.sp = null;
-    ctx.said.push(r.matches ? `main board ${r.fw}` : `main board: ${r.fw} runs, not the one written`);
-    await back("its main board's firmware");
-  },
-
-  async relay(rel, _st, ctx) {
-    const bcd = await fetchImage(rel.bcd);
-    const sp = app.sp;
-    app.sp = null; // through the bootloader: this connection ends
-    const r = await sp.updateBoot(bcd);
-    if (r.outcome === "fellBack")
-      throw new Error(
-        `The boot image went on, but its system in slot ${r.slot.toUpperCase()} didn't come up: the module is back on slot ${r.now.toUpperCase()}.`,
-      );
-    ctx.said.push(`boot image ${rel.bcd.version}, system ${r.os.split(" ")[1]} in slot ${r.now.toUpperCase()}`);
-    await back("its boot image");
-  },
-
-  async install(rel, _st, ctx) {
-    const [bcd, mcu] = [await fetchImage(rel.bcd), await fetchImage(rel.mcu)];
-    const sp = app.sp;
-    app.sp = null; // through the bootloader: this connection ends
-    const r = await sp.install(bcd, rel.mcu.file, mcu, undefined); // the boot image's rescue is the system
-    ctx.said.push(`boot image ${rel.bcd.version}, main board ${r.fw}, system ${r.os} in slot ${r.slot.toUpperCase()}`);
-    await back("the install");
-  },
-
-  async "bl2-xmodem"(rel, _st, ctx) {
-    const r = await app.sp.updateBootInBl2(await fetchImage(rel.bcd));
-    ctx.said.push(`boot image ${rel.bcd.version}, the module runs ${r.os}`);
-  },
-
-  /// The Lightning model's updater (`Bl2Updater`): the main board into B&W's bootloader, the module into BL2's web
-  /// updater on its Ethernet, looked for at the speaker's Ethernet address (BL2 asks DHCP for itself), the release's .fw
-  /// to it (zd1l.js `writeFw`), until our software answers again.
-  async updater(rel, _st, ctx) {
-    const fw = await fetchImage(rel.fw);
-    const sp = app.sp;
-    app.sp = null; // it leaves: this connection ends
-    try {
-      await sp.bl2Updater(false);
-    } catch (e) {
-      app.sp = sp; // nobody held ON/OFF (or it refused): the speaker stays as it was
-      throw e;
-    }
-    await updaterAt(ctx.addr, "zd1l");
-    const r = await writeFw(ctx.addr, fw, rel.fw.file.split("/").pop(), { own: true, phase: 1, of: 2 });
-    ctx.said.push(r.replace(/\.$/, ""));
-  },
-
-  /// The Zeppelin Air's own BL2 (2010) web updater (`Hold` BL2_WEB): the module into BL2, looked for at the speaker's
-  /// Ethernet address, the release's .bcd to it; after its burn it resets the module, the main board starts it again as
-  /// at power-up and the new boot image's rescue installs itself into a slot (or finds the system there). Over USB the
-  /// main board stays connected meanwhile.
-  async "bl2-web"(rel, _st, ctx) {
-    const bcd = await fetchImage(rel.bcd);
-    const usb = ctx.link === "usb";
-    await app.sp.bl2Updater(usb);
-    if (!usb) {
-      app.sp.close();
-      app.sp = null; // the network goes with the module
-    }
-    await updaterAt(ctx.addr, "zd1");
-    events.step(`the updater answers at ${ctx.addr}: the boot image goes to it`);
-    const read = await bl2Upload(ctx.addr, bcd, rel.bcd.file.split("/").pop(), { lightning: false });
-    if (read)
-      await bl2Burn(
-        ctx.addr,
-        ({ percent }) => {
-          events.step(`the updater writes the boot image: ${percent ?? "?"} %`);
-          if (percent !== null) events.progress("write", percent, 100);
-        },
-        { lightning: false },
-      );
-    const i = await moduleBack(rel, ctx);
-    ctx.said.push(`boot image ${rel.bcd.version}, system ${i.mod_os.split(" ")[1]} from a slot`);
-  },
-};
-
-/// The module back as our OS from a slot with the release's system, after a boot image's write through BL2's web
-/// updater: over USB through the main board, which stayed; over the network once our software answers at the
-/// speaker's address again (the new rescue may answer for a moment before the main board starts the module again).
-async function moduleBack(rel, ctx) {
-  const t0 = Date.now(),
-    want = rel.system?.version;
-  while (Date.now() - t0 < 900_000) {
-    events.wait("the speaker starting the new boot image", Math.round((Date.now() - t0) / 1000));
-    await new Promise((r) => setTimeout(r, 4000));
-    if (!app.sp) {
-      if (ctx.link === "net" && (await ours(ctx.addr))) await connectNet(ctx.addr).catch(() => {});
-      continue;
-    }
-    let i;
-    try {
-      i = await app.sp.call("Info", {});
-    } catch (e) {
-      if (!GONE.includes(e?.code)) throw e;
-      app.sp.close();
-      app.sp = null;
-      continue;
-    }
-    app.info = i;
-    const [, version, kind] = i.mod_os?.split(" ") ?? [];
-    if (names(app.S.ModState)[i.mod_state] === "ready" && version === want && kind !== "rescue") return i;
+    const addr = localStorage.getItem("zd1.address");
+    if (net && addr) await connectNet(addr);
+    else await connect(false);
   }
-  throw new Error(
-    "The module didn't come back with the release's system within 15 minutes. Diagnostics says where it is; with " +
-      "nothing written it starts what it had after 20 minutes.",
-  );
+  return r;
 }
 
 /// What the releases are drawn for: the versions running, and the boot image's once the module's State record is in.
@@ -805,82 +487,6 @@ export function drawReleases() {
   );
   $("builds").replaceChildren(...(rows.length ? [d] : []));
   $("builds").hidden = !rows.length;
-}
-
-/// The updater answering at `addr` after `Bl2Updater` (about a minute: the module starts again under B&W's bootloader,
-/// then reboots into BL2). Where its answers can be read (zd1-app), by what it says; in a browser blind: something
-/// answers there that isn't our software, twice 5 s apart.
-async function updaterAt(addr, want = "zd1l") {
-  const t0 = Date.now();
-  let seen = 0;
-  while (Date.now() - t0 < 240_000) {
-    events.wait(`the speaker's updater coming up at ${addr}`, Math.round((Date.now() - t0) / 1000));
-    await new Promise((r) => setTimeout(r, 5000));
-    let kind = null;
-    try {
-      kind = (await bl2Look(addr, { timeoutMs: 4000 })).kind;
-    } catch {}
-    if (kind === want) return;
-    seen = kind === "blind" && !(await ours(addr)) ? seen + 1 : 0;
-    if (seen >= 2) return;
-  }
-  throw new Error(
-    `The speaker's updater didn't answer at ${addr} within 4 minutes. If the speaker's light is white, it runs ` +
-      "under another address: the welcome view's Lightning install finds it (or takes it from the router's list) and " +
-      "puts the release on. Else unplug the speaker's power and plug it in again: it starts what it had.",
-  );
-}
-
-/// The errors of a USB device going away mid-call: gone, or a transfer that failed or timed out with it.
-const GONE = ["GONE", "DEVICE", "TIMEOUT"];
-
-/// The main board taking the app the module's system carries, allowed (`STEPS` system-follow, follow): it leaves USB for its
-/// bootloader, which powers the module and takes the app over SPI (about 45 s, its light blinking white), and comes back
-/// running `version` (`connected`: still there, else it has left already). Its Info once it does; an error if it doesn't
-/// leave within 3 minutes, or isn't back with it in 5.
-async function mcuFromModule(version, connected = true) {
-  const t0 = Date.now(),
-    secs = () => Math.round((Date.now() - t0) / 1000);
-  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-  let left = !connected;
-  while (Date.now() - t0 < 300_000) {
-    events.wait(
-      left ? "the main board takes its firmware from the module" : "the module asks the main board to take it",
-      secs(),
-    );
-    await pause(2000);
-    if (!app.sp) {
-      // back on USB once its bootloader started the app (the WebUSB grant holds for it: a new USB serial may need
-      // Connect again)
-      app.sp = (await Speaker.connect(events).catch(() => null)) ?? null;
-      continue;
-    }
-    let i;
-    try {
-      i = await app.sp.call("Info", {});
-    } catch (e) {
-      if (!GONE.includes(e?.code)) throw e;
-      app.sp.close();
-      app.sp = null;
-      left = true;
-      continue;
-    }
-    app.info = i;
-    if (i.fw === version) {
-      events.step(`the main board runs ${i.fw} (${secs()} s)`);
-      return i;
-    }
-    if (!left && Date.now() - t0 > 180_000)
-      throw new Error(
-        `The main board still runs ${i.fw}: the module didn't hand it ${version}. Diagnostics' log says why (its ` +
-          "[zd1-linkd] and [mcufw] lines).",
-      );
-  }
-  throw new Error(
-    `The main board didn't come back on USB with ${version} in 5 minutes. If its light is steady again, connect again ` +
-      "(the browser may ask for it once more); if it stays white, B&W's updater has the way back (the Lightning " +
-      "install by its address, after ON/OFF held while plugging it in).",
-  );
 }
 
 export async function installRelease(rel, kind) {

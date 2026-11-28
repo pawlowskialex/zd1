@@ -3,6 +3,12 @@
 // pairing): zemu's --confirm.
 //   zemu run --mcu --fwd 18080:80 --confirm 5 --host 'node host/web/test/net.mjs "$(nix build --no-link --print-out-paths .#web)" 127.0.0.1:18080'
 // With SIGNED=FILE (a signed system image, `zd1 sign`) the speaker also gets it (it needs slots: `zemu run --nand`).
+// With RELEASE=DIR (an index.json and the files it names, a signed system among them) the page's Update instead
+// (host/core's upgrade: `Speaker.plan`, `Speaker.upgrade`), and nothing else: as a client paired before (ME=FILE, a
+// key as `zd1 --net` keeps it in $XDG_CONFIG_HOME/zd1/net-key, paired by a `zd1 --net HOST info` step with its own
+// --confirm), so that this step's --confirm is the update's hold:
+//   zemu run OLD_NAND --nand --mcu --fwd 18080:80 ... --confirm 8 --host 'XDG_CONFIG_HOME=C zd1 --net 127.0.0.1:18080 info'
+//     --confirm 15 --host 'ME=C/zd1/net-key RELEASE=DIR node host/web/test/net.mjs PAGE_DIR 127.0.0.1:18080'
 import fs from "node:fs";
 import path from "node:path";
 
@@ -43,7 +49,7 @@ const refused = async (f, re, what) => {
   }
 };
 
-const me = wasm.newIdentity();
+const me = process.env.ME ? fs.readFileSync(process.env.ME, "utf8").trim() : wasm.newIdentity();
 const sp = await wasm.Speaker.connectNet(addr, me, undefined, events);
 const key = sp.speakerKey();
 check(
@@ -53,9 +59,30 @@ check(
 const h = sp.hello();
 check(typeof h.fw === "string" && h.requests.length === 32, `hello before pairing: ${h.fw}`);
 const info = await sp.call("Info", {});
-check(prompted === "pair" && info.msg === "InfoReply", `paired with the hold, then Info: module ${info.mod_os}`);
+check(
+  (process.env.ME || prompted === "pair") && info.msg === "InfoReply",
+  `paired${process.env.ME ? " before" : " with the hold"}, then Info: module ${info.mod_os}`,
+);
 const st = await sp.state();
 check(st.msg === "State" && typeof st.name === "string", `state: ${st.os}, slot ${st.slot}`);
+if (process.env.RELEASE) {
+  const from = path.resolve(process.env.RELEASE);
+  const index = fs.readFileSync(path.join(from, "index.json"), "utf8");
+  const before = sp.plan(info, st, false, index);
+  check(before?.behind && before.steps.length > 0, `the plan: ${before?.steps.map((s) => s.route).join(" then ")}`);
+  const r = await sp.upgrade(
+    index,
+    async (file) => new Uint8Array(fs.readFileSync(path.join(from, file))),
+    false,
+    me,
+    "cors",
+  );
+  check(prompted === "allow" && !r.stopped && !sp.ended, `the run, allowed by the hold: ${r.says}`);
+  const after = sp.plan(await sp.call("Info", {}), await sp.state(), false, index);
+  check(after && !after.behind && after.left.how === "done", "the run: nothing behind afterwards");
+  sp.free();
+  process.exit(fails ? 1 : 0);
+}
 const paired = await sp.list("Controllers");
 check(
   paired.some((c) => c.name === "the web page"),

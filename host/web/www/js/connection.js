@@ -168,16 +168,22 @@ export async function connect(ask) {
   } else show("welcome");
 }
 
-/// The speaker over the network at `addr` (docs/protocol/net.md): this browser's key (made once), the speaker's key
-/// from the first time at this address (another one there: not the speaker this browser paired with).
-export async function connectNet(addr) {
-  addr = addr.trim();
-  if (!addr) return;
+/// This browser's key for the network link (docs/protocol/net.md), made once.
+export function identity() {
   let me = localStorage.getItem("zd1.identity");
   if (!me) {
     me = newIdentity();
     localStorage.setItem("zd1.identity", me);
   }
+  return me;
+}
+
+/// The speaker over the network at `addr` (docs/protocol/net.md): this browser's key (made once), the speaker's key
+/// from the first time at this address (another one there: not the speaker this browser paired with).
+export async function connectNet(addr) {
+  addr = addr.trim();
+  if (!addr) return;
+  const me = identity();
   const known = JSON.parse(localStorage.getItem("zd1.speakers") ?? "{}");
   try {
     app.sp = await Speaker.connectNet(addr, me, known[addr], events);

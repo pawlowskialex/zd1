@@ -125,10 +125,34 @@ None of these has been seen on the unit. Treat them as "the code does something 
   its slot), and `Info`'s model ("Zeppelin Air with Lightning", HWID 0xBE). Not yet: `Bl2Updater` and the page's
   boot image through it (`docs/mcu/bootloader-hbl.md`; 0.5.0 left the MCU's app staged, which a rescue older than it
   serves to B&W's bootloader instead of starting BL2).
-- **A ZD1's boot image through its BL2's web updater** (`Hold` BL2_WEB, `docs/module/updater.md`) [EMU 2026-11-27: `zd1
+- **A ZD1's boot image through its BL2's web updater** (`Hold` BL2WEB, `docs/module/updater.md`) [EMU 2026-11-27: `zd1
   bl2-updater os-debug.bcd`: the hold, BL2 through our OS, host/core's client's upload and write (35 s), the module
   started again by the MCU at its first word, the new boot image's rescue finding its system in slot A; and the page's
-  client through its WebAssembly installing `zd1l.fw` on a stock ZD1L held at power-up].
+  client through its WebAssembly installing `zd1l.fw` on a stock ZD1L held at power-up; `zd1 bl2web ADDR zd1l.fw
+  --yes` on the same stock ZD1L, both parts written (98 s); a module switched off after the hold (`zd1 module off`
+  with BL2 up) still off 21 minutes later].
+- **A speaker brought to a release by one run** (`zd1 upgrade`, the page's Update: `host/core/src/plan.rs` and
+  `upgrade.rs`, `docs/web.md`) [EMU 2026-11-27, a ZD1 on an older build of both boards, `zemu run OLD/nand_os.bin
+  --nand --mcu OLD_FLASH`: over USB with the boot image current, the main board over DFU (its backup kept) then the
+  system into slot B, "up to date" afterwards; over USB with the boot image behind, `install` in one visit to the
+  bootloader (the relay, the main board with its backup, the rescue into slot B), "up to date" afterwards; over the
+  network between two builds from commits (`--net`, `--key`,
+  a `--confirm` for each hold) with everything behind: the signed system into slot B with the first hold, the main
+  board taking the firmware it carries through the preloader (the run waiting for it: "the main board runs ..."),
+  the run ended by the second hold not given ("ON/OFF wasn't held"), the next run taking the boot image through
+  BL2's web updater (the hold, BL2, `os-debug.bcd` sent and written, the module back on its slot), and "up to date"
+  after it; between two builds marked `-dirty` the main board stays (zd1-linkd leaves development builds alone), and
+  the run says so and leaves it for USB; the page's WebAssembly in node, `host/web/test/net.mjs` with RELEASE:
+  `Speaker.plan`, then `Speaker.upgrade` bringing the signed system with the hold; a module on its rescue with its
+  slot erased (`zd1 slot try rescue --restart`, `zd1-slot erase system-a`): `rescue`, the rescue installing itself
+  into slot A, "up to date"]. [EMU 2026-11-27, a Lightning model (`zd1lunit.py`'s stock unit, an older build's `.fw`
+  installed through its key-hold updater), over USB, the holds given when `zd1` asks (`zemu --hold-when`):
+  `system-follow` (the system into slot B, the hold, the slot's start, the main board into B&W's bootloader at its
+  ready and back on the firmware the system carries: "the main board left for its bootloader at the slot's ready",
+  "the main board runs ..."); with the hold not given, the system alone and "The main board kept ...", then `follow`
+  on the next run (the hold, the module restarted, the main board back on the new firmware); `updater` to a `.fw`
+  with another boot image (the hold, B&W's bootloader, both parts written through BL2's web updater, the module back
+  on its slot, "up to date").] Not on a unit; the `relay` route alone didn't run (`install`, which has it, did).
 - **The Lightning model's image with the system as the rescue** (the ZD1's is on the unit, above).
 - **The network link's rest** (`docs/protocol/net.md`; `zd1 --net` is on the unit, above): the page's WebAssembly
   over the network (Chrome's Local Network Access from the hosted page not tried anywhere); a provisional change that
