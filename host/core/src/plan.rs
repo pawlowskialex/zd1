@@ -78,8 +78,9 @@ pub struct Facts {
     pub allow: bool,
     pub updater: bool,
     /// an MCU app is staged on the module: a system from before 0.5.1 keeps it, a later one until the main board runs
-    /// it. A rescue from before 0.5.1 serves it to B&W's bootloader instead of starting BL2 (docs/mcu/bootloader-hbl.md);
-    /// which rescue a boot image holds the speaker doesn't say, so any boot image this plan didn't write counts as such
+    /// it. A rescue from before 0.5.1 serves it to B&W's bootloader instead of starting BL2
+    /// (docs/mcu/bootloader-hbl.md), and which rescue a boot image holds the speaker doesn't say: the updater is not
+    /// started from our firmware while one is staged
     pub staged: bool,
     pub has: Has,
 }
@@ -282,8 +283,6 @@ pub struct State {
     pub allow: bool,
     pub updater: bool,
     pub staged: bool,
-    /// the boot image's rescue is from before 0.5.1 (any this plan didn't write)
-    pub old_rescue: bool,
     pub rescue_is_release: bool,
 }
 
@@ -297,7 +296,6 @@ impl State {
             allow: f.allow,
             updater: f.updater,
             staged: f.staged,
-            old_rescue: true,
             rescue_is_release: f.rescue_is_release,
         }
     }
@@ -325,10 +323,9 @@ impl State {
         self.staged = self.mcu;
     }
 
-    /// The release's boot image: its rescue is the release's system, and follows the asks (0.5.1 on).
+    /// The release's boot image: its rescue is the release's system, which goes into a slot.
     fn boot_now(&mut self) {
         self.boot = false;
-        self.old_rescue = false;
         self.system_now();
     }
 }
@@ -352,7 +349,8 @@ pub fn applies(r: Route, f: &Facts, s: &State) -> bool {
                 && f.ethernet
                 && s.ours()
                 && s.updater
-                && !(s.staged && s.old_rescue)
+                // which rescue the boot image holds the speaker doesn't say: never with an app staged
+                && !s.staged
                 && (s.boot || s.system || s.mcu)
         }
         Route::Bl2Web => dfu && !usb && f.has.bcd && f.ethernet && s.ours() && s.updater && s.boot,
