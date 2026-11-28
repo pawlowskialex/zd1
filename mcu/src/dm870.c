@@ -97,9 +97,20 @@ static void forget_module(void) {
     if (query != QUERY_NONE)
         query_end(0);
 }
+/* BL2's web updater from our firmware (the host link's Hold BL2WEB on a ZD1, dm870_bl2_web): asked (`web`), BL2 up
+ * (`web_up`), until when it may stay there with nothing written. After its burn BL2 resets the module, and our boot
+ * stub, which nobody knocks, starts the new boot image's rescue without a word: at our OS's first word the module is
+ * started again as at power-up, so the stub asks and the rescue installs itself into a slot. Any power-off ends it
+ * (dm870_detach: `Module` OFF, HOLD, ESC, RESTART): a module someone switched off or holds for JTAG isn't started
+ * again 20 minutes later. */
+#define WEB_MS (20u * 60 * 1000)
+static bool web, web_up;
+static uint32_t web_until;
+
 /* Stock detach (board_module_off), the console's UART first. Always leaves the module OFF; a running update fails. */
 void dm870_detach(void) {
     update_abort("the module was powered off");
+    web = web_up = false;
     bu = BU_IDLE;
     hold = false;
     modboot_cancel();
@@ -418,16 +429,9 @@ static void xm_keep(const uint8_t *b, uint16_t n) {
 /* a slot our OS asked to start once (reg 0xD8; 0: none): the module restarts after the drain */
 static uint8_t try_slot;
 
-/* BL2's web updater from our firmware (the host link's Hold BL2WEB on a ZD1, dm870_bl2_web): asked (`web`), BL2 up
- * (`web_up`), until when it may stay there with nothing written. After its burn BL2 resets the module, and our boot
- * stub, which nobody knocks, starts the new boot image's rescue without a word: at our OS's first word the module is
- * started again as at power-up, so the stub asks and the rescue installs itself into a slot. */
-#define WEB_MS (20u * 60 * 1000)
-static bool web, web_up;
-static uint32_t web_until;
+/* BL2's web updater ends (its state above dm870_detach, which clears it) */
 static void power_cycle(bool hold_only);
 static void web_over(const char *why) {
-    web = web_up = false;
     log_puts("[mod] BL2's web updater: ");
     log_puts(why);
     log_puts(": the module starts again as at power-up\n");
