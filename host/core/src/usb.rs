@@ -329,19 +329,35 @@ mod emu {
 
     /// The emulator's bridge (`zemu run --mcu`: 127.0.0.1:4620 with `--keep`, `ZD1DFU_EMU` in `--host` steps): one
     /// device, whichever firmware the emulated MCU runs. A STALL or a device reset answers neither A nor D; `R` is a bus
-    /// reset.
+    /// reset. A firmware that started again (after B&W's bootloader took an app from the module, say) answers nothing
+    /// on a connection from before it, where real USB says the device has gone: no answer within `wait` is that here,
+    /// for this request and every later one on the connection (the bus opens the device again). `wait`: our
+    /// firmware answers from its interrupt, at once in our time; the polled bootloader can leave a request pending
+    /// for long stretches (`ZD1DFU_EMU_TIMEOUT`, s; 300 unless set).
     pub struct EmuDev {
         s: RefCell<TcpStream>,
         iface: u8,
+        wait: Duration,
+        gone: std::cell::Cell<bool>,
     }
 
     impl EmuDev {
-        fn x(&self, msg: &[u8]) -> std::result::Result<Vec<u8>, UsbError> {
+        fn x(&self, msg: &[u8], wait: Duration) -> std::result::Result<Vec<u8>, UsbError> {
+            if self.gone.get() {
+                return Err(UsbError::Gone);
+            }
             let io = |e: std::io::Error| UsbError::Other(format!("emulator: {e}"));
             let mut s = self.s.borrow_mut();
+            s.set_read_timeout(Some(wait)).map_err(io)?;
             s.write_all(msg).map_err(io)?;
             let mut r = [0u8; 1];
-            s.read_exact(&mut r).map_err(io)?;
+            if let Err(e) = s.read_exact(&mut r) {
+                if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
+                    self.gone.set(true); // a late answer would be read as the next request's
+                    return Err(UsbError::Gone);
+                }
+                return Err(io(e));
+            }
             match r[0] {
                 b'A' => Ok(Vec::new()),
                 b'D' => {
@@ -361,7 +377,7 @@ mod emu {
                 m.extend(v.to_le_bytes());
             }
             m.extend(data);
-            self.x(&m)
+            self.x(&m, self.wait)
         }
     }
 
@@ -379,8 +395,9 @@ mod emu {
             Err(UsbError::Unsupported)
         }
         async fn sleep(&self, ms: u32) {
-            // the model answers once that much virtual time has passed
-            let _ = self.x(&[&b"Z"[..], &(ms * 1000).to_le_bytes()].concat());
+            // the model answers once that much virtual time has passed: up to 50 times as long here, and a minute
+            let wait = Duration::from_millis(ms as u64 * 50 + 60_000);
+            let _ = self.x(&[&b"Z"[..], &(ms * 1000).to_le_bytes()].concat(), wait);
         }
         fn slow(&self) -> u32 {
             10
@@ -403,7 +420,9 @@ mod emu {
         fn connect(&self) -> Result<EmuDev> {
             let s =
                 TcpStream::connect(&self.0).map_err(|e| Error::Device(format!("emulator USB at {}: {e}", self.0)))?;
-            Ok(EmuDev { s: RefCell::new(s), iface: 0 })
+            // emulated time is not ours: the polled bootloader can leave a request pending for long stretches
+            let t = std::env::var("ZD1DFU_EMU_TIMEOUT").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+            Ok(EmuDev { s: RefCell::new(s), iface: 0, wait: Duration::from_secs(t), gone: std::cell::Cell::new(false) })
         }
 
         /// A bus reset (`R`), then the device's VID:PID from its descriptor. Our firmware answers only after a reset
@@ -411,10 +430,7 @@ mod emu {
         /// time ([`Bus::sleep`]), since resets a few emulated ms apart wedge our firmware while it enumerates.
         fn probe(&self) -> Result<Option<(EmuDev, (u16, u16))>> {
             let d = self.connect()?;
-            // emulated time is not ours: the polled bootloader can leave a request pending for long stretches
-            let t = std::env::var("ZD1DFU_EMU_TIMEOUT").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
-            d.s.borrow().set_read_timeout(Some(Duration::from_secs(t))).ok();
-            d.x(b"R").map_err(|e| Error::Usb("emulator USB reset", e))?;
+            d.x(b"R", d.wait).map_err(|e| Error::Usb("emulator USB reset", e))?;
             let r = d.setup(Setup { bm: 0x80, request: 6, value: 0x0100, index: 0 }, 18, &[]).ok();
             let id = r
                 .filter(|r| r.len() >= 12)
@@ -439,6 +455,7 @@ mod emu {
                     d.setup(Setup { bm: 0x00, request: req, value: val, index: 0 }, 0, &[])
                         .map_err(|e| Error::Usb("emulator USB enumeration", e))?;
                 }
+                d.wait = Duration::from_secs(20); // our firmware: its answers come at once, or it has gone
             }
             d.iface = match iface {
                 Iface::Number(n) => n,

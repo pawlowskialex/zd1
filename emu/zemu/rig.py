@@ -354,6 +354,7 @@ class Session:
         os.makedirs(self.dir, exist_ok=True)
         self.env = {}  # for host commands (ZD1DFU_EMU, ZD1_MODCON_EMU)
         self.side = []  # background host commands
+        self.hold_rx = None  # --hold-when: ON/OFF held each time this shows up in a host command's output
         self.mark = {}  # stream -> offset where the current step's output starts
         self.echoed = {}
         self.part = {}
@@ -647,12 +648,33 @@ class Session:
             f.flush()
             self.r.cmd("start")
             t0 = self.r.vtime()
+            at, held, end, rc = f.tell(), 0, time.time() + timeout, None
+            # its own process group: the shell and what it started end together (a timeout, or this run stopped)
+            proc = subprocess.Popen(
+                command, shell=True, cwd=REPO, env=env, stdout=f, stderr=subprocess.STDOUT, start_new_session=True
+            )
             try:
-                rc = subprocess.run(
-                    command, shell=True, cwd=REPO, env=env, stdout=f, stderr=subprocess.STDOUT, timeout=timeout
-                ).returncode
-            except subprocess.TimeoutExpired:
-                rc = "timeout"
+                while rc is None:
+                    try:
+                        rc = proc.wait(0.2)
+                    except subprocess.TimeoutExpired:
+                        if time.time() > end:
+                            rc = "timeout"
+                        elif self.hold_rx and self.mcu:
+                            # a person at the speaker: ON/OFF held when the command says the speaker asks for it
+                            with open(self.path(STREAMS["host"]), "rb") as g:
+                                g.seek(at)
+                                asked = len(re.findall(self.hold_rx, g.read().decode("latin-1")))
+                            if asked > held:
+                                held = asked
+                                self.confirm(1.5)
+            finally:
+                if proc.poll() is None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    proc.wait()
             self.r.cmd("pause")
             self.vt += self.r.vtime() - t0
             f.write("   exit %s\n" % rc)
