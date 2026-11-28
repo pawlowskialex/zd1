@@ -7,7 +7,7 @@ IMAGE: os (default), stock (KnOS), none (no module: the main board alone),
 or a file: a .bcd (installed into the factory NAND, booted through BL1), a NAND image, a stage 2 for 0x60008000.
 
 Steps (in order, all times virtual): --until RX, --wait STREAM RX, --sh CMD, --send TEXT, --sleep S, --press S,
---confirm S, --spi CMDS, --host CMD. They start once the image is up ([os] up, ...) unless the first one is a wait or --at-once
+--confirm S, --hold-when RX, --spi CMDS, --host CMD. They start once the image is up ([os] up, ...) unless the first one is a wait or --at-once
 is given. Output: emu/run/NAME/.
 Exit code 1 if a wait timed out, a --sh or --host command failed, or the guest panicked (unless --allow-panic). Nothing here touches hardware.
 """
@@ -144,6 +144,8 @@ def run(a):
                 elif kind == "confirm":
                     at, _, hold = v.partition(":")
                     s.confirm(float(at), int(float(hold) * 1000) if hold else 5500)
+                elif kind == "hold_when":
+                    s.hold_rx = v or None
                 elif kind == "sh":
                     rc, out = s.sh(v, a.timeout)
                     if a.quiet:
@@ -257,6 +259,13 @@ def main(argv=None):
         metavar="SECS[:HOLD]",
         help="ON/OFF held 5 s, SECS (virtual) from now, while the next steps run (a person at the speaker: pairing, "
         "an MCU update from the module); :HOLD holds it that many seconds (5.5 by default), as a person does",
+    )
+    g.add_argument(
+        "--hold-when",
+        action=Step,
+        metavar="RX",
+        help="ON/OFF held 5 s each time RX shows up in the output of the --host steps after this one (a person at "
+        "the speaker who holds when asked, whenever that is: 'hold ON/OFF' for zd1's prompts); '' ends it",
     )
     g.add_argument("--spi", action=Step, metavar="CMDS", help='the SPI test host (module alone): "rd 0x11 rdv 0xc0"')
     g.add_argument(
