@@ -80,6 +80,12 @@ impl AudioHandler for Handler {
     fn audio_init(&self, format: AudioFormat) -> Box<dyn AudioSession> {
         let bits = if format.format == SampleFormat::S32 { 32 } else { 16 };
         tracing::info!(rate = format.sample_rate, channels = format.channels, bits, "stream");
+        if self.speaker.yielded() {
+            // a sender playing (again) while another source has the speaker is a person choosing this speaker: a play
+            // after our yield paused it starts a stream in the same session, with no `session set up` and so no pick
+            tracing::info!("a stream starts while another source has the speaker: picked again");
+            self.speaker.intent();
+        }
         let stream = self.out.start_stream(format.sample_rate, format.channels, bits);
         Box::new(Session { out: self.out.clone(), stream })
     }

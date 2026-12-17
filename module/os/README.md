@@ -112,7 +112,7 @@ does it from the shell):
 
 | zd1-linkd -> apps | |
 |---|---|
-| `yield SOURCE` / `resume SOURCE` | another source took the speaker: let go of the audio device / it is done (ignore your own name) |
+| `yield SOURCE` / `resume SOURCE` | another source took the speaker: let go of the audio device / it is done. `yield` with your own name: the speaker is yours (picked, chosen, playing), an earlier yield is over (a source that never played sends no `resume`, nor one a pick displaced) |
 | `audio on\|off` | the module is / isn't the speaker's input (0xD2 [3]); `off` after `on`: the speaker left us (another source, standby): pause a sender that plays |
 | `key playpause\|next\|prev SOURCE` | a key a person pressed while the module is the input (0xD3: the speaker's keys, the remote, a USB host's media keys), for the receiver in front only (else the only one with a sender; else dropped): a key for everyone would reach every connected sender. Entering and leaving the input aren't keys (`audio`, `select`) |
 | `select SOURCE` | chosen on the speaker (the ON/OFF key, the play key in standby, `zd1 play airplay`; SPI 0xC2): resume your sender (the others get `yield SOURCE` first and pause theirs) |
@@ -173,7 +173,8 @@ named "Zeppelin Air XXXXXX" from the MAC like the stock module; log `/var/log/ai
   opens, so zd1-snapcast lets go first), the AirPlay volume as `volume 0-100` (the speaker sets the level; samples go
   out at full scale), the speaker's keys to the sender (AirPlay remote control: play, pause, next, previous),
   `yield` from another source pauses the sender; a source still playing when the speaker comes back to it (`resume`,
-  `select`) says `state playing` again.
+  `select`, its own `yield`) says `state playing` again. A stream that starts while another source has the speaker (a
+  play on the sender after our yield paused it: same session, no new setup) picks the speaker again (`intent`).
 - **On the unit** [HW 2026-10-24 on]: from a Mac (Music, the system's audio) and an iPhone, wired and over Wi-Fi,
   in step with a Mac's own speakers; CPU (`debug/soak.c`: the kernel's accounting misses this load, below) 11 % for
   buffered AAC, 28 % for AirPlay 1 ALAC, 26 % for AirPlay 2 realtime ALAC, all decoded on Warp0; peak RSS 2-3 MB.
