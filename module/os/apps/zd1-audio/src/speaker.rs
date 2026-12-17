@@ -4,8 +4,9 @@
 //! or the remote changed it), `Event::Release` when the speaker leaves the module's input (`audio off`: pause the
 //! sender), `select` (chosen on the speaker) as a play key, and
 //! `yield`/`resume` say whether another source has the speaker (`yielded`, and `Event::Yield` so the source can pause
-//! its sender). A source still playing when it gets the speaker back (`select`, `resume`) says so again: zd1-linkd
-//! then makes it the one playing. `confirm` asks the person at the speaker to allow something (ON/OFF held 5 s).
+//! its sender); a `yield` naming us says the speaker is ours (picked, chosen, playing) and ends an earlier one. A source
+//! still playing when it gets the speaker back (`select`, `resume`, its own `yield`) says so again: zd1-linkd then makes
+//! it the one playing. `confirm` asks the person at the speaker to allow something (ON/OFF held 5 s).
 //! Reconnects when zd1-linkd isn't there (yet). ZD1_LINK=PATH: another socket (lab runs kept away from the MCU).
 
 use std::io::{BufRead, BufReader, Write};
@@ -58,6 +59,12 @@ impl Speaker {
     /// The link for `source` (our name to zd1-linkd: `state playing <source>`, `yield <other>`); `events` gets the
     /// speaker's keys and yields, on the link's thread.
     pub fn start(source: &'static str, events: impl Fn(Event) + Send + 'static) -> Self {
+        // ZD1_LINK: another socket (lab runs that must not reach the MCU: no pick, no amp)
+        let path = std::env::var("ZD1_LINK").unwrap_or_else(|_| "/run/zd1link".into());
+        Self::start_at(source, path, events)
+    }
+
+    fn start_at(source: &'static str, path: String, events: impl Fn(Event) + Send + 'static) -> Self {
         let sp = Speaker {
             link: Arc::new(Mutex::new(Link {
                 stream: None,
@@ -72,7 +79,7 @@ impl Speaker {
             replies: Arc::default(),
         };
         let s2 = sp.clone();
-        std::thread::spawn(move || s2.run(events));
+        std::thread::spawn(move || s2.run(&path, events));
         sp
     }
 
@@ -162,11 +169,9 @@ impl Speaker {
         write_line(&mut self.link.lock().unwrap().stream, &format!("intent {}", self.source));
     }
 
-    fn run(&self, events: impl Fn(Event)) {
-        // ZD1_LINK: another socket (lab runs that must not reach the MCU: no pick, no amp)
-        let path = std::env::var("ZD1_LINK").unwrap_or_else(|_| "/run/zd1link".into());
+    fn run(&self, path: &str, events: impl Fn(Event)) {
         loop {
-            let Ok(s) = UnixStream::connect(&path) else {
+            let Ok(s) = UnixStream::connect(path) else {
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             };
@@ -207,6 +212,16 @@ impl Speaker {
                         self.yielded.store(true, Ordering::Relaxed);
                         let playing = self.link.lock().unwrap().state == "playing";
                         events(Event::Yield { playing });
+                    }
+                    ("yield", _) => {
+                        // the speaker is ours (`intent`, `select`, our `state playing`). A yield to a source that never
+                        // played sends no `resume` (Spotify refusing every audio key), nor one our pick displaced
+                        // (zd1-linkd drops the owner without one): it is over, or we drop our sender's audio and never
+                        // say `playing` (issue #35)
+                        if self.yielded.swap(false, Ordering::Relaxed) {
+                            tracing::info!("picked: the speaker is ours, an earlier yield is over");
+                            self.reclaim();
+                        }
                     }
                     ("resume", src) if src != self.source => {
                         if self.yielded.swap(false, Ordering::Relaxed) {
@@ -283,12 +298,10 @@ mod tests {
     /// held, an Error (DENIED: nobody held ON/OFF) isn't.
     #[test]
     fn confirm_is_the_mcus_unlock() {
-        let path = std::env::temp_dir().join(format!("zd1-speaker-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("zd1-speaker-confirm-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
-        // SAFETY: the only test that reads the variable, set before the link's thread starts
-        unsafe { std::env::set_var("ZD1_LINK", &path) };
-        let sp = Speaker::start("test", |_| {});
+        let sp = Speaker::start_at("test", path.to_string_lossy().into(), |_| {});
         let (s, _) = listener.accept().unwrap();
         let linkd = std::thread::spawn(move || {
             let mut w = s.try_clone().unwrap();
@@ -317,6 +330,46 @@ mod tests {
         assert!(sp.confirm(), "held");
         assert!(!sp.confirm(), "not held");
         assert_eq!(linkd.join().unwrap(), ["Unlock", "Unlock"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Another source's `yield` holds our output; ours (we were picked) ends it, also when that source never played and
+    /// so never sends `resume` (issue #35: AirPlay silent after a Spotify pick), and a source still playing says so.
+    #[test]
+    fn own_yield_ends_a_stale_one() {
+        let path = std::env::temp_dir().join(format!("zd1-speaker-yield-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let yields = Arc::new(Mutex::new(0));
+        let y2 = yields.clone();
+        let sp = Speaker::start_at("test", path.to_string_lossy().into(), move |ev| {
+            if let Event::Yield { .. } = ev {
+                *y2.lock().unwrap() += 1;
+            }
+        });
+        let (s, _) = listener.accept().unwrap();
+        let mut w = s.try_clone().unwrap();
+        let mut lines = BufReader::new(s).lines();
+        let mut next = || lines.next().unwrap().unwrap();
+        assert_eq!(next(), "state stopped test");
+        sp.state("playing");
+        assert_eq!(next(), "state playing test");
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(5);
+            while !done() {
+                assert!(Instant::now() < end, "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        writeln!(w, "yield spotify").unwrap();
+        until("yielded to spotify", &|| sp.yielded());
+        assert_eq!(*yields.lock().unwrap(), 1, "the source pauses its sender");
+
+        writeln!(w, "yield test").unwrap();
+        until("our yield ends it", &|| !sp.yielded());
+        assert_eq!(next(), "state playing test", "still playing: says so again");
+        assert_eq!(*yields.lock().unwrap(), 1, "our own yield pauses nothing");
         let _ = std::fs::remove_file(&path);
     }
 }
