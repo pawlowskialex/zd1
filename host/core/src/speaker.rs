@@ -1,5 +1,5 @@
 //! What a person asks of the speaker and reads about it, once for both front-ends: the play choices as `Select`
-//! requests, and the state in words (the Wi-Fi, the amp, the gate).
+//! requests, and the state in words (the Wi-Fi, the amp, the gate, the bass).
 
 use crate::msg;
 use crate::spec::{Gate, NetMode, Player, Source, WifiState};
@@ -109,5 +109,43 @@ pub fn gate(i: &msg::InfoReply) -> String {
         Gate::Unlocked => format!("unlocked on the speaker for {} s more", i.gate_s),
         Gate::Open => "open for good: no press needed (kept in the EEPROM)".into(),
         Gate::Unlisted(v) => format!("state {v}"),
+    }
+}
+
+/// The bass as stock's menu named it, by the MCU's preset (its `bass`, 0..4: stock's order, flat first): Bass 0 (the
+/// default: away from walls), +1, -1 (back to a wall), -2 (a corner), -3. A person sees and sets these levels; the
+/// presets stay between the host and the MCU.
+pub const BASS: [i8; 5] = [0, 1, -1, -2, -3];
+
+/// The bass level (-3 ..= +1) of the MCU's preset.
+pub fn bass_level(preset: u8) -> Option<i8> {
+    BASS.get(preset as usize).copied()
+}
+
+/// The MCU's preset for a bass level (-3 ..= +1).
+pub fn bass_preset(level: i8) -> Option<u8> {
+    BASS.iter().position(|&l| l == level).map(|p| p as u8)
+}
+
+/// The bass in words as stock's menu put it: "0", "+1", "-2"; a preset this host doesn't know as itself.
+pub fn bass(preset: u8) -> String {
+    match bass_level(preset) {
+        Some(0) => "0".into(),
+        Some(l) => format!("{l:+}"),
+        None => format!("preset {preset}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bass_levels() {
+        for p in 0..5 {
+            assert_eq!(bass_preset(bass_level(p).unwrap()), Some(p));
+        }
+        assert_eq!((bass(0), bass(1), bass(4), bass(5)), ("0".into(), "+1".into(), "-3".into(), "preset 5".into()));
+        assert_eq!((bass_preset(2), bass_preset(-4)), (None, None));
     }
 }

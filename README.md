@@ -129,6 +129,8 @@ bootloader whatever it runs.
 - **The volume goes up to step 71**, stock's range, on every source (keys, remote, senders, the computer); the page's
   Behaviour (or `zd1 prefs --volume-cap N`) sets a lower cap. A speaker installed before 0.2.0 keeps the cap of 40 it
   had (Behaviour raises it).
+- **The bass setting is back** (iOS's Settings dropped it): stock's -3 .. +1, the page's Bass slider or
+  `zd1 volume --bass N`. 0, the default, is for a speaker away from walls; -1 with its back to a wall, -2 in a corner.
 - **The amp sleeps after 5 minutes of silence** and wakes with sound, so the first ~2.5 s after a long pause are
   lost while it comes back (Behaviour's "Off after", 1 to 30 minutes). The LED dims while it sleeps.
 - **A computer that starts playing over USB takes the speaker** by itself after ~3 s (Behaviour turns that

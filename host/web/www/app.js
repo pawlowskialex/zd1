@@ -14,7 +14,7 @@ import { refresh } from "./js/speaker.js";
 import { watchSpeakers } from "./js/speakers.js";
 import { $, ask, download, fill, names, notice, readFile, stamp, watchEdits } from "./js/ui.js";
 import { findUpdater, installZd1l, lookHere } from "./js/zd1l.js";
-import init, { spec } from "./pkg/zd1_web.js";
+import init, { bassPreset, bassText, spec } from "./pkg/zd1_web.js";
 
 // ---- wiring -------------------------------------------------------------------------------------------------------
 
@@ -121,13 +121,15 @@ function wire() {
   $("job-close").onclick = () => {
     $("job").hidden = true;
   };
+  // the bass slider is stock's menu, -3 .. +1; the MCU takes its preset
+  const shown = { volume: (v) => v, bass: (v) => bassText(bassPreset(+v)) };
   for (const id of ["volume", "bass"]) {
     $(id).oninput = () => {
-      $(`${id}-out`).textContent = $(id).value;
+      $(`${id}-out`).textContent = shown[id]($(id).value);
       fill($(id));
     };
     $(id).onchange = () =>
-      act(() => app.sp.call("Volume", { volume: +$("volume").value, bass: +$("bass").value }), false);
+      act(() => app.sp.call("Volume", { volume: +$("volume").value, bass: bassPreset(+$("bass").value) }), false);
   }
   $("name-form").onsubmit = (e) => {
     e.preventDefault();

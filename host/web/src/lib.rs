@@ -400,6 +400,25 @@ pub fn gate_sentence(info: JsValue) -> Result<String, JsValue> {
     Ok(speaker::gate(&typed_from_js(&info)?))
 }
 
+/// The bass level (-3 ..= +1, stock's menu) of the MCU's preset (host/core's `speaker::bass_level`); 0 for one this
+/// page doesn't know.
+#[wasm_bindgen(js_name = bassLevel)]
+pub fn bass_level(preset: u8) -> i8 {
+    speaker::bass_level(preset).unwrap_or(0)
+}
+
+/// The MCU's preset for a bass level (-3 ..= +1).
+#[wasm_bindgen(js_name = bassPreset)]
+pub fn bass_preset(level: i8) -> Result<u8, JsValue> {
+    speaker::bass_preset(level).ok_or_else(|| JsValue::from_str(&format!("bass {level}: -3 .. +1")))
+}
+
+/// The bass in words as stock's menu put it ("0", "+1", "-2"), by the MCU's preset.
+#[wasm_bindgen(js_name = bassText)]
+pub fn bass_text(preset: u8) -> String {
+    speaker::bass(preset)
+}
+
 /// The speaker over one of its links: WebUSB, or the network (our module OS, docs/protocol/net.md).
 type Conn = upgrade::Conn<NusbDev, WebSock>;
 
