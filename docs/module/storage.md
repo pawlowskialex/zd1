@@ -132,8 +132,8 @@ in the payload: the stub boots it as it is (`zd1-ctl status`: no slot).
 **The Lightning model** (`os-zd1l.bcd`, the module part of its `.fw`, the one way in being its BL2's web updater:
 `docs/mcu/stock-firmware.md`) gets the same image with its HWID and CnE: its first start after BL2 installed both
 chips is the rescue installing itself (our MCU firmware has no image recorded), then slot A, and from then on it
-updates a slot at a time [EMU 2026-11-20, from a stock ZD1L through its BL2's web updater:
-`docs/mcu/bootloader-hbl.md`].
+updates a slot at a time [HW 2026-12-11, an owner's ZD1L from stock through its BL2's web updater (issue #1); EMU
+2026-11-20, `docs/mcu/bootloader-hbl.md`].
 
 ## How the system gets there
 `zd1 update` (`docs/module/updater.md`): the image (`system.cpio.gz`, a slot's root) over USB through the MCU to

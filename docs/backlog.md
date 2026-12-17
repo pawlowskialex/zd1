@@ -14,10 +14,8 @@ and what is known. What already works: `status.md`; checks that need a person at
   polyfill, the device leaving and coming back as the bootloader) and the network link (a pairing: the hold); Linux
   (WebKitGTK) and Windows (WebView2, WinUSB) untried; releases don't build it (a signed macOS bundle, Windows, Linux);
   it could browse mDNS for the page (Discovery, below).
-- **The MCU follows its OS on a ZD1L**: B&W's bootloader taking our app from our OS (emulator only,
-  `docs/mcu/bootloader-hbl.md`); needs a ZD1L owner.
 - **The ZD1L's first install from the page** (`zd1l.js`, no-cors to BL2; whole in the emulator): whether Chrome sends
-  BL2 the requests from the hosted page (Local Network Access, mixed content); the rest on a real ZD1L: Other models.
+  BL2 the requests from the hosted page (Local Network Access, mixed content).
 - **A developer's key onto a speaker**: today `zd1 console run 'echo KEY > /data/zd1/keys/NAME.pub'` over USB; a
   request of its own (gated, USB only) would make it a step of the page.
 - **Discovery**: browsers can't browse mDNS, so the page asks for an address (and lists the speakers it paired with);
@@ -114,8 +112,8 @@ and what is known. What already works: `status.md`; checks that need a person at
   `status.md`): a run over USB and one over the network on a ZD1; the routes' times, which are the docs'
   measurements where there are some and guesses elsewhere (`plan::ROUTES`: BL2's web updater on a ZD1, the
   Lightning model's updater, the main board following its system); the Lightning model's routes (`system-follow`,
-  `follow`, `updater`) on a real one (in the emulator they ran; on a tester's ZD1L the first two ran through the
-  page's code before the runner). In the emulator a main board never follows its system between two `-dirty` builds
+  `follow`, `updater`) on a real one (in the emulator they ran; on a tester's ZD1L the first two and the boot image
+  through BL2's web updater ran through the page's code before the runner, 2026-11-27). In the emulator a main board never follows its system between two `-dirty` builds
   (zd1-linkd leaves development builds alone), so those routes need two builds from commits there.
 - **1 Mbaud loses ~9 % of the update's frames** (871 of 9922 sent again; 460800: 7), a third of the line's speed
   (61 KB/s of ~95). Where the bytes go is unknown (the guess: the module's UART FIFO overruns while the NAND is
@@ -141,9 +139,8 @@ and what is known. What already works: `status.md`; checks that need a person at
   install the telnet hook [HW 2026-11-16]. So **our firmware on a ZD1L can go in the same way**: `nix build .#zd1l-fw`
   (`docs/mcu/stock-firmware.md`, "Our firmware as a `.dmb`") from key-hold through BL2's expert confirm
   (`docs/module/boot-chain.md`, "The ZD1L BL2"), no USB DFU, no stock-MCU mode (`zd1 bl2web IP zd1l.fw --yes`). The way back is the stock `blobs/zd1l/zd1lv20435.fw` (HWID 0xBE). Its MCU bootloader is read (B&W's "Net HBL" 2.07, no USB:
-  `docs/mcu/bootloader-hbl.md`). Still open: the rescue/slots `zd1l.fw` on a real ZD1L, from the page (the
-  2026-11-17 image without slots runs there [HW, the owners]; the whole install in the emulator [EMU 2026-11-21]), and
-  what of our MCU firmware works on its board (variant 2: the Lightning dock and the USB mux are the ZD1's code); and an owner pursuing a module-OS-on-stock-MCU route (issue #1).
+  `docs/mcu/bootloader-hbl.md`). Our firmware installs and plays on owners' ZD1Ls (`status.md`). Still open: what
+  of our MCU firmware works on its board (variant 2: the Lightning dock and the USB mux are the ZD1's code).
 - **The A7**: the module program is the Zeppelin's, its MCU app (`AZ1_v2-04-77.dmb`, booting on the ZD1 board model) is
   another build of the same code; a port means its pins, DSP, amp and keys from that binary, and an A7 to try it on.
   The telnet hook already ports to it: `stock-patch/patch.py --fw` handles A7 2.04.77 (`voTask`/`WRITEREG` unchanged,

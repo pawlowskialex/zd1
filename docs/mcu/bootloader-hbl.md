@@ -53,7 +53,7 @@ with the AVR32 toolchain's objdump and Ghidra over an SRAM image, scripts there)
   (`27 FF FF .. 01` in the SPI trace); on a real ZD1L it works [HW, the owners' installs]. With the FIFO kept ahead,
   the whole install goes through in the emulator (below).
 
-## Our side: zd1-linkd plays BL2 [EMU]
+## Our side: zd1-linkd plays BL2 [EMU; HW on an owner's ZD1L]
 `module/os/apps/zd1-linkd/src/mcufw.rs`. With a good `.dmb` in `/data/zd1/mcu/pending.dmb`, an HCR 0x2120 from a host
 that never greeted us (not our MCU firmware) and that used the configuration channel as the bootloader does (`HWID`,
 `Application/NetIF/mode`, answered "autosense") is answered as BL2, without rebooting: status 0x2000, 1.5 s, 0x2300;
@@ -99,6 +99,11 @@ A bootloader quiet for 7 s mid-transfer gets the block again; 30 s ends it.
   (the release's whole system) without a word and the HBL's first contact is `zd1-linkd`.
 - **The staged image must be on the NAND before the MCU goes**: an image fetched seconds before lost its tail in the
   power cut on the MCU's way to its bootloader [EMU]; `mcu-update` syncs first.
+- **On an owner's ZD1L** [HW 2026-11-27, jurajs5, issue #1, through the page over USB]: 0.5.0's system, then the
+  main board on 0.5.0's firmware from our OS (7f925d7 to efb257dfb4d7); with 0.5.1 the same, then the boot image
+  through `Bl2Updater` (B&W's bootloader calling on its own, BL2's web updater, the page sending `zd1l-0.5.1.fw`).
+  The install from stock (`zd1l.fw` through BL2's web updater, the rescue into slot A) on another owner's [HW
+  2026-12-11, issue #1].
 - **The ZD1L's first install, end to end** [EMU 2026-11-20, a stock ZD1L (`zd1lv20435.fw`'s module image on a ZD1L
   NAND, the HBL and B&W's app in the MCU flash, board variant 2) held at power-up, the page's `bl2Upload` against BL2
   with `zd1l.fw`]: "ReceiveHostFirmware() - Done" (our app), BL2's burn, "Restart", "Reset", our app answering the

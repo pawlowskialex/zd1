@@ -121,9 +121,9 @@ version (`ZD1L_v2-04-35.dmb`, 2.04.35, release 20435), as the telnet-hook `.fw` 
 through BL2's web updater from key-hold, with the expert confirm (`docs/module/boot-chain.md`, "The ZD1L BL2": BL2
 sends the MCU part first and needs the MCU's bootloader for it): the page's Install (Zeppelin Air with Lightning, a
 release's `zd1l-V.fw`) or `zd1 bl2web IP zd1l.fw --yes`; the way back is the same with
-`blobs/zd1l/zd1lv20435.fw`. The image of 2026-11-17 (the system as the boot initramfs, no slots) runs on ZD1Ls [HW,
-the owners]; the one with the system in the rescue's place, from a stock ZD1L to slot A through the page's upload,
-in the emulator only [EMU 2026-11-21, `emu/tools/zd1lunit.py`].
+`blobs/zd1l/zd1lv20435.fw`. It runs on owners' ZD1Ls: the image with the system in
+the rescue's place, from stock 2.04.35 to slot A [HW 2026-12-11, an owner, `zd1l-0.5.1.fw` with `bl2web`; issue #1]
+(before it, the image of 2026-11-17 with the system as the boot initramfs and no slots [HW, the owners]).
 
 **A telnet hook on the stock 2.04.35, repacked as a `.fw`** (`stock-patch/`, `patch.py --fw`): a way to a shell on a
 stock ZD1L without replacing its firmware, e.g. to read BL2 out (`fburn rd`, the reverse-SPI code the relay needs). The

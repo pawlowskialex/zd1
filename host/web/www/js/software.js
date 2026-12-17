@@ -220,17 +220,15 @@ export async function loadReleases() {
   if (app.bl) drawDfu();
 }
 
-/// The welcome view's Install: the release it puts on, and the Lightning model's form: an alpha, so only when a release
-/// has its file and the person ticked that they'll try one.
-export function drawInstall() {
+/// The welcome view's Install: the release it puts on, and the Lightning model's form.
+function drawInstall() {
   const rel = releases[0],
     fw = releases.find((r) => r.fw);
   $("install-release").textContent = rel
     ? `It installs release ${rel.version}${rel.date ? `, ${rel.date}` : ""}.${fw ? "" : " The Lightning model's file isn't in a release yet."}`
     : "No release is offered to this page: the install needs one.";
-  // B&W's file and the address go any time (the way back); our release's only with one, and the alpha ticked
-  $("zd1l-alpha").disabled = !fw;
-  $("zd1l-install").disabled = !fw || !$("zd1l-alpha").checked;
+  // B&W's file and the address go any time (the way back); our release's only with one
+  $("zd1l-install").disabled = !fw;
 }
 
 /// A release's image, fetched and checked against the manifest's SHA-256.

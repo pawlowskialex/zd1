@@ -104,6 +104,21 @@ A result counts once it was seen on the unit. An emulator run says the code does
 | Sol's ISA decoded for everything the vendor programs use and nearly everything else; SuluDMA block moves started by either Warp | 2026-10-22/23 | `docs/module/warp.md` sections 5, 9 |
 | Our fixed-point decoders on the ARM926: AAC-LC 14.8 %, Vorbis 20.4 % (320 kb/s), FLAC (the Snapcast client 15.2 %) | 2026-10-24 on | `module/codecs/*/README.md` |
 
+## Works on owners' Lightning models (ZD1L)
+Not our unit: what owners reported in issue #1, with their logs where they sent them; more owners have installed it
+since.
+- **The install from B&W's software**: key-hold to its BL2 on Ethernet, `zd1l.fw` through its web updater with the
+  expert confirm, both chips written (about 66 s), the rescue into slot A and slot A up;
+  AirPlay 2 plays, the speaker names itself "Zeppelin Air with Lightning" [HW 2026-12-11, BeTiker: `zd1l-0.5.1.fw`
+  from stock 2.04.35 with `zd1 bl2web --yes`]. Earlier builds the same way since 2026-11-17 (jurajs5: AirPlay, USB
+  audio, source switching). B&W's `zd1lv20435.fw` back on the same way [HW 2026-11-17, jurajs5].
+- **The main board's firmware from the module** (our OS playing BL2 to B&W's bootloader: 7f925d7 to 0.5.0's
+  efb257dfb4d7, the system in its slot) and `Info`'s model (HWID 0xBE) [HW 2026-11-27, jurajs5, 0.5.0 from 0.3.1
+  through the page over USB].
+- **The page's Update to 0.5.1**: the system and the main board following it, then the boot image through
+  `Bl2Updater` (our OS into BL2's web updater, the page sending the release's `.fw`); 0.5.1 on the speaker after it
+  [HW 2026-11-27, jurajs5].
+
 ## Emulator only
 None of these has been seen on the unit. Treat them as "the code does something plausible".
 - **The pairing by ON/OFF held 5 s** (6dbf94d; the update's hold, the same key's pin, is on the unit, above).
@@ -120,11 +135,6 @@ None of these has been seen on the unit. Treat them as "the code does something 
 - **Recovery tiers** not listed above (`docs/recovery/factory-reset.md`), whether the stock module app comes up after `zd1 rollback` (both directions otherwise on the unit, above).
 - B&W's recovery-utility MCU image (erases the user page, sends HCR 0x2421, holds PB01 high); BL2's handling of HCR
   0x2421 and of the strap.
-- **On a ZD1L, a tester's** [HW 2026-11-27, jurajs5, 0.5.0 from 0.3.1 through the page over USB]: the main board's
-  firmware from the module (our OS playing BL2 to B&W's bootloader: 7f925d7 to 0.5.0's efb257dfb4d7, the system in
-  its slot), and `Info`'s model ("Zeppelin Air with Lightning", HWID 0xBE). Not yet: `Bl2Updater` and the page's
-  boot image through it (`docs/mcu/bootloader-hbl.md`; 0.5.0 left the MCU's app staged, which a rescue older than it
-  serves to B&W's bootloader instead of starting BL2).
 - **A ZD1's boot image through its BL2's web updater** (`Hold` BL2WEB, `docs/module/updater.md`) [EMU 2026-11-27: `zd1
   bl2-updater os-debug.bcd`: the hold, BL2 through our OS, host/core's client's upload and write (35 s), the module
   started again by the MCU at its first word, the new boot image's rescue finding its system in slot A; and the page's
@@ -153,7 +163,6 @@ None of these has been seen on the unit. Treat them as "the code does something 
   on the next run (the hold, the module restarted, the main board back on the new firmware); `updater` to a `.fw`
   with another boot image (the hold, B&W's bootloader, both parts written through BL2's web updater, the module back
   on its slot, "up to date").] Not on a unit; the `relay` route alone didn't run (`install`, which has it, did).
-- **The Lightning model's image with the system as the rescue** (the ZD1's is on the unit, above).
 - **The network link's rest** (`docs/protocol/net.md`; `zd1 --net` is on the unit, above): the page's WebAssembly
   over the network (Chrome's Local Network Access from the hosted page not tried anywhere); a provisional change that
   cuts the link going back after 120 s; the ZD1L's first install from the page (whole in the emulator: the page's requests, both chips, the first start). `Dfu`
