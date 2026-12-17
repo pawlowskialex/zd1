@@ -75,11 +75,12 @@ enum Cmd {
     },
     /// Standby.
     Standby,
-    /// The volume, 0 (mute) .. 71; and the bass, 0 .. 4.
+    /// The volume, 0 (mute) .. 71; and the bass, -3 .. +1 as stock's menu had it (0, the default: away from walls;
+    /// -1: back to a wall; -2: a corner).
     Volume {
         step: Option<u8>,
-        #[arg(long)]
-        bass: Option<u8>,
+        #[arg(long, allow_negative_numbers = true, value_parser = clap::value_parser!(i8).range(-3..=1))]
+        bass: Option<i8>,
     },
     /// A key, as if pressed on the speaker or the remote.
     Key {
@@ -881,9 +882,10 @@ async fn speaker_cmd<L: Link>(m: &mut Mcu<L>, cmd: Cmd, ev: &Rc<dyn Events>) -> 
         Cmd::Volume { step, bass } => {
             let i = m.call(&msg::Info).await?;
             if step.is_some() || bass.is_some() {
-                m.call(&msg::Volume { volume: step.unwrap_or(i.volume), bass: bass.unwrap_or(i.bass) }).await?;
+                let bass = bass.map(|l| speaker::bass_preset(l).expect("a level in range")).unwrap_or(i.bass);
+                m.call(&msg::Volume { volume: step.unwrap_or(i.volume), bass }).await?;
             } else {
-                println!("volume {}/71, bass {}", i.volume, i.bass);
+                println!("volume {}/71, bass {}", i.volume, speaker::bass(i.bass));
             }
         }
         Cmd::Key { key } => {

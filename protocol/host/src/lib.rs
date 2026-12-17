@@ -750,7 +750,8 @@ messages! {
         source: Source,
         /// 0 (mute) .. 71
         volume: u8,
-        /// 0 .. 4
+        /// stock's preset, 0 .. 4, in its order: Bass 0 (the default), +1, -1, -2, -3 (a person sees the level:
+        /// host/core's `speaker::BASS`)
         bass: u8,
         /// the amp interlock: false = the amp stays off (every boot starts allowed unless `Amp` deny with keep
         /// locked it)
@@ -1117,7 +1118,8 @@ messages! {
     0x13 Volume -> Ok [gated, 1000 ms, net] {
         /// 0 (mute) .. 71; above the volume cap (`InfoReply.volume_cap`) it is the cap
         volume: u8,
-        /// 0 .. 4
+        /// stock's preset, 0 .. 4, in its order: Bass 0 (the default), +1, -1, -2, -3 (a person sees the level:
+        /// host/core's `speaker::BASS`)
         bass: u8,
     }
     /// XModem to BL2 over SPI (registers 0x2D / 0x2C), for measuring and driving BL2's receiver: `data` goes into

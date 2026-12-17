@@ -38,7 +38,7 @@ pub fn info(r: &msg::InfoReply) -> String {
             r.state,
             r.source,
             r.volume,
-            r.bass,
+            speaker::bass(r.bass),
             speaker::amp(r)
         ),
         format!(

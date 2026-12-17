@@ -1,5 +1,5 @@
 // The speaker at a glance: the state line, the sources, volume and bass, Behaviour and Advanced.
-import { ampSentence, gateSentence } from "../pkg/zd1_web.js";
+import { ampSentence, bassLevel, bassText, gateSentence } from "../pkg/zd1_web.js";
 import { act, show } from "./connection.js";
 import { drawDiag } from "./diagnostics.js";
 import { hero } from "./hero.js";
@@ -126,11 +126,11 @@ export function draw() {
   );
   $("volume").max = i.volume_cap || 71; // the one limit: the slider stops there
   if (document.activeElement !== $("volume")) $("volume").value = i.volume;
-  if (document.activeElement !== $("bass")) $("bass").value = i.bass;
+  if (document.activeElement !== $("bass")) $("bass").value = bassLevel(i.bass);
   fill($("volume"));
   fill($("bass"));
   $("volume-out").textContent = i.volume;
-  $("bass-out").textContent = i.bass;
+  $("bass-out").textContent = bassText(i.bass);
   $("now").textContent = `The amp is ${ampSentence(i)}.`;
   drawBehaviour();
   drawAdvanced();
