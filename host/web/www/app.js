@@ -9,7 +9,7 @@ import { report } from "./js/diagnostics.js";
 import { host } from "./js/host.js";
 import { joinForm, joinWatch, scan } from "./js/network.js";
 import { app } from "./js/shared.js";
-import { drawInstall, installMcu, installSystem, loadReleases, rollback, startFirmware } from "./js/software.js";
+import { installMcu, installSystem, loadReleases, rollback, startFirmware } from "./js/software.js";
 import { refresh } from "./js/speaker.js";
 import { watchSpeakers } from "./js/speakers.js";
 import { $, ask, download, fill, names, notice, readFile, stamp, watchEdits } from "./js/ui.js";
@@ -27,7 +27,6 @@ async function main() {
     e.preventDefault();
     op(() => connectNet($("net-addr").value));
   };
-  $("zd1l-alpha").onchange = drawInstall;
   $("zd1l-form").onsubmit = (e) => {
     e.preventDefault();
     installZd1l($("zd1l-addr").value);

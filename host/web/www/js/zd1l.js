@@ -138,9 +138,8 @@ export async function installZd1l(addr, file = null) {
         file
           ? `The file goes to the speaker's updater at ${addr}, which checks it and installs it on both chips (B&W's ` +
             "own file takes the speaker back to B&W's software)."
-          : "An alpha: this release has run on a Lightning model only in the emulator. The release's file goes to " +
-            `the speaker's updater at ${addr}, which installs it on both of its chips and restarts it with our ` +
-            "software. If it doesn't come up, B&W's own file goes back on the same way."
+          : `The release's file goes to the speaker's updater at ${addr}, which installs it on both of its chips and ` +
+            "restarts it with our software. If it doesn't come up, B&W's own file goes back on the same way."
       } About ten minutes: keep its power and its cable in meanwhile.`,
       "Install",
     ))
